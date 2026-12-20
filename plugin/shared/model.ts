@@ -15,9 +15,11 @@ export const models = {
 export const thinking = (role: Role) => (role === 'reviewer' ? 'medium' : 'high')
 export const text = z.string().trim().min(1).max(4000)
 export const key = z.string().regex(/^[a-z][a-z0-9-]{0,47}$/)
+export const assertion = z.string().regex(/^[a-zA-Z][a-zA-Z0-9._-]{0,95}$/)
 export const criterion = z.strictObject({
   outcome: text,
   proof: text,
+  assertions: z.array(assertion).min(1).max(64).optional(),
   kind: z.enum(['check', 'journey', 'manual']),
 })
 export const goalInput = z.strictObject({
@@ -26,6 +28,8 @@ export const goalInput = z.strictObject({
   criteria: z.array(criterion).min(1).max(20),
   risk: z.enum(['normal', 'critical']),
   changes: z.boolean(),
+  writeRepos: z.array(key).max(12).optional(),
+  continueFrom: z.uuid().optional(),
   design: z
     .string()
     .max(1200)
@@ -54,12 +58,17 @@ export type Task = {
   started: number
   updated: number
   report?: string
+  verdict?: 'done' | 'changes' | 'blocked'
+  resolves?: string[]
+  sequence?: number
+  staleAssignment?: boolean
+  replaces?: string
   notice?: string
   candidate?: string
   input?: string
   failures: number
   turns: number
-  tokens: number
+  tokens: number | null
   cost?: number
 }
 export type Picture = {
@@ -70,7 +79,11 @@ export type Picture = {
   width: number
   height: number
 }
+export type Observation = { id: string; status: 'pass' | 'fail' | 'skipped' | 'unknown' }
 export type Report = {
+  runId?: string
+  candidate?: string
+  observations?: Observation[]
   id: string
   summary: string
   pictures: Picture[]
@@ -79,6 +92,10 @@ export type Report = {
 export type Evidence = {
   report?: Report
   pending?: boolean
+  criteria?: number[]
+  failure?: 'environment' | 'product' | 'unverified'
+  feedback?: string
+  visualDecision?: 'once' | 'baseline' | 'changes'
   acceptedAt?: number
   by: string
   repo: string
@@ -93,7 +110,30 @@ export type Evidence = {
   durationMs?: number
   outputHash?: string
 }
+export type Turn = {
+  agent: string
+  id: string
+  anonymous?: boolean
+  scope?: string
+  totalTokens?: number
+  totalCost?: number
+  goal?: string
+  ended?: boolean
+  tokens?: number
+  cost?: number
+}
 export type Goal = GoalInput & {
+  source?: { turnId: string; messageId?: string; text: string }
+  // Missing on v1 history. Never infer edit grants from legacy changes:true.
+  workspaceState?: Record<string, string>
+  edits?: { repo: string; path: string; before: string | null; after: string; by: string }[]
+  run?: { id: string; by: string; proof: string; started: number }
+  approvals?: string[]
+  controlledChecks?: string[]
+  requiredProofs?: string[]
+  interrupted?: string[]
+  approvalVersions?: Record<string, string>
+  feedback?: string
   id: string
   root: string
   created: number
@@ -110,8 +150,27 @@ export type Goal = GoalInput & {
   rejected?: boolean
 }
 export type Session = { id: string; role: 'lead' | 'supervisor'; repo: string; workspace: string }
-export type Data = { version: 1; revision: number; sessions: Session[]; goals: Goal[] }
-export type View = Goal & { candidate: string; gaps: string[]; health: string[]; stale: boolean }
+export type Data = { version: 1 | 2; turns?: Turn[]; revision: number; sessions: Session[]; goals: Goal[] }
+export type GoalState =
+  | 'historical'
+  | 'cancelled'
+  | 'changes-requested'
+  | 'accepted'
+  | 'delivered-unreviewed'
+  | 'paused'
+  | 'awaiting-approval'
+  | 'open'
+  | 'unverified'
+export type View = Goal & {
+  candidate: string
+  state: GoalState
+  decisionState?: GoalState
+  unavailable?: string
+  nextAction: string
+  gaps: string[]
+  health: string[]
+  stale: boolean
+}
 export type Board = {
   repo: string
   sessions: Session[]
@@ -132,6 +191,10 @@ export const controls = z.strictObject({
     'cancel',
     'confirm',
     'baseline',
+    'acceptVisual',
+    'requestChanges',
+    'approveRun',
+    'reconcile',
     'takeover',
     'archive',
   ]),

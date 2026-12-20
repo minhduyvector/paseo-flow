@@ -49,7 +49,7 @@ write(home + '/paseo-flow/repos.json', [
     checks: [
       {
         name: 'original',
-        kind: 'check',
+        kind: 'journey',
         argv: [
           process.execPath,
           '-e',
@@ -74,7 +74,7 @@ write(home + '/paseo-flow/repos.json', [
       },
       {
         name: 'saved',
-        kind: 'check',
+        kind: 'journey',
         argv: [
           process.execPath,
           '-e',
@@ -94,7 +94,7 @@ const plan: Record<string, [string, object][]> = {
         repos: ['lab'],
         changes: true,
         risk: 'normal',
-        criteria: [{ kind: 'check', proof: 'lab/saved', outcome: 'B persisted' }],
+        criteria: [{ kind: 'journey', proof: 'lab/saved', outcome: 'B persisted' }],
       },
     ],
     ['flow_delegate', { repo: 'lab', role: 'engineer', outcome: 'Change A to B and check', write: true }],
@@ -292,6 +292,8 @@ try {
   console.log('Native Lead ready; unrelated Pi untouched, mismatched model refused')
   await until(async () => !!(await rpc('board')).board.goals[0]?.closed)
   const result = (await rpc('board')).board.goals[0]
+  assert.equal(result.source?.text, 'Change A to B')
+  assert.ok(result.tasks[0].turns >= 1)
   assert.equal(result.evidence.length, 1)
   assert.equal(result.evidence[0].pass, true)
   assert.equal(result.tasks.length, 2)
@@ -314,7 +316,7 @@ try {
         repos: ['owner'],
         changes: false,
         risk: 'critical',
-        criteria: [{ kind: 'check', proof: 'owner/original', outcome: 'A persisted' }],
+        criteria: [{ kind: 'journey', proof: 'owner/original', outcome: 'A persisted' }],
       },
     ],
     delegate('lead'),

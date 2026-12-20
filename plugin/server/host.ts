@@ -17,6 +17,13 @@ export class Host {
   constructor(flow: Flow, notifications?: PluginNotifications) {
     this.flow = flow
     this.notifications = notifications
+    for (const g of flow.store.read().goals)
+      if (!g.closed && !g.paused) {
+        for (const task of g.tasks)
+          if (['active', 'queued', 'creating', 'waiting'].includes(task.state)) this.watch(task)
+        if (g.run)
+          void this.alert(g.tasks[0], 'Có lượt kiểm bị gián đoạn. Dừng và đối chiếu trước khi tiếp tục.')
+      }
   }
   async alert(t: Task, body: string) {
     await this.notifications
@@ -30,19 +37,25 @@ export class Host {
   }
   watch(task: Task) {
     clearTimeout(this.watches.get(task.id))
-    const timer = setTimeout(() => {
-      this.watches.delete(task.id)
-      const g = this.flow.store
-        .read()
-        .goals.find((g) => !g.closed && !g.paused && g.tasks.some((t) => t.id === task.id))
-      const current = g?.tasks.find((t) => t.id === task.id)
-      if (!current || !['active', 'queued', 'creating'].includes(current.state)) return
-      if (Date.now() - current.updated < 900000) {
-        this.watch(current)
-        return
-      }
-      void this.alert(current, '15 phút chưa có kết quả mới. Kiểm tra hoạt động và hàng đợi; chưa giao lại.')
-    }, 900000)
+    const timer = setTimeout(
+      () => {
+        this.watches.delete(task.id)
+        const g = this.flow.store
+          .read()
+          .goals.find((g) => !g.closed && !g.paused && g.tasks.some((t) => t.id === task.id))
+        const current = g?.tasks.find((t) => t.id === task.id)
+        if (!current || !['active', 'queued', 'creating', 'waiting'].includes(current.state)) return
+        if (Date.now() - current.updated < 900000) {
+          this.watch(current)
+          return
+        }
+        void this.alert(
+          current,
+          '15 phút chưa có kết quả mới. Kiểm tra hoạt động và hàng đợi; chưa giao lại.',
+        )
+      },
+      Math.max(1000, task.updated + 900000 - Date.now()),
+    )
     timer.unref()
     this.watches.set(task.id, timer)
   }
@@ -51,6 +64,22 @@ export class Host {
     this.watches.clear()
   }
 
+  async source(p: PaseoApi, id: string, turnId: string) {
+    const timeline = await p.agents
+      .ref(id)
+      .timeline.refetch({ direction: 'tail', limit: 1, wholeTurns: true })
+      .catch(() => null)
+    const entries = timeline?.entries.filter((x) => x.turnId === turnId && x.item.type === 'user_message')
+    if (entries?.length !== 1) return
+    const item = entries[0].item
+    if (item.type !== 'user_message' || item.text.startsWith('Flow:') || item.text.length > 4000) return
+    // Provenance for planning only, never authority to grant access.
+    return {
+      turnId,
+      messageId: item.messageId ?? item.clientMessageId,
+      text: item.text.replace(/([?&]t=)[^&\s]+/g, '$1[redacted]'),
+    }
+  }
   async place(p: PaseoApi, workspace: string) {
     const ws = await p.workspaces.ref(workspace).refresh()
     ensure(
@@ -156,7 +185,43 @@ export class Host {
       workspace = (await p.workspaces.open(r.path)).id
       ensure((await this.place(p, workspace)).name === r.name, 'Unexpected checkout')
     }
-    const child = f.store.change((d) => f.reserve(d, id, job, workspace))
+    const { g } = assignment(f.store.read(), id)
+    const old = g.tasks.findLast((x) => x.parent === id && x.repo === job.repo && x.role === job.role)
+    const stale =
+      old?.staleAssignment &&
+      old.state === 'blocked' &&
+      !old.write &&
+      !job.write &&
+      !old.replaces &&
+      (job.role === 'tester' || job.role === 'reviewer')
+        ? old
+        : undefined
+    if (stale) {
+      const health = await this.health(p, stale)
+      ensure(
+        health.status === 'idle' && !health.running && !health.queued && !health.held,
+        'Old assignment still active; do not duplicate',
+      )
+    }
+    const child = f.store.change((d) => {
+      if (stale) {
+        const { g: current, t } = assignment(d, stale.id)
+        f.ensureIdle(d, current)
+        ensure(
+          current.id === g.id &&
+            t.state === 'blocked' &&
+            t.staleAssignment &&
+            !t.write &&
+            t.updated === stale.updated &&
+            current.tasks.every((x) => x.replaces !== t.id),
+          'Stale assignment already handled',
+        )
+        t.state = 'revoked'
+      }
+      const next = f.reserve(d, id, job, workspace)
+      if (stale) next.replaces = stale.id
+      return next
+    })
     try {
       await this.create(p, child)
       const { g } = assignment(f.store.read(), child.id)
@@ -217,7 +282,7 @@ export class Host {
       model: a.model,
       usage: a.lastUsage,
       archived: a.archivedAt,
-      running: !!a.activeTurn,
+      running: !!a.activeTurn || !!a.backgroundWork?.count,
     }
   }
 }

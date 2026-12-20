@@ -2,7 +2,9 @@
 
 **Giao một kết quả, nhận lại cách kiểm tra kết quả đó.** Paseo Flow là plugin điều phối công việc trên Paseo 0.22.1 với Pi 1.10.0, ưu tiên chất lượng sản phẩm rồi mới tối ưu thời gian và chi phí.
 
-**v0.2 · [Hướng dẫn dùng hằng ngày và prompt mẫu](docs/05-su-dung.md)** · [Kiểm thử, Figma và ảnh chuẩn](docs/06-kiem-thu.md). Có bảng Flow, quyền theo repo, kiểm chứng bản tích hợp và duyệt ảnh. Không cần SLP hay skill toàn cục. Không tự động cài vào daemon khi clone. Chưa có benchmark chứng minh nhanh hoặc rẻ hơn SLP.
+**v0.2.3 · [Hướng dẫn dùng hằng ngày và prompt mẫu](docs/05-su-dung.md)** · [Kiểm thử, Figma và ảnh chuẩn](docs/06-kiem-thu.md). Có bảng Flow, quyền theo repo, kiểm chứng bản tích hợp và duyệt ảnh. Không cần SLP hay skill toàn cục. Không tự động cài vào daemon khi clone. Chưa có benchmark chứng minh nhanh hoặc rẻ hơn SLP.
+
+**Nâng cấp từ 0.2.0:** đọc [quyền và chuyển đổi state](docs/04-van-hanh.md#6-cập-nhật-và-quay-lại) trước khi nạp plugin. Hoàn tất cả các việc còn chờ duyệt và sao lưu. Lần ghi đầu chuyển sang state v2; bản cũ không đọc được state mới.
 
 ## Bắt đầu
 
@@ -11,7 +13,7 @@ npm ci --ignore-scripts
 npm --prefix plugin ci --ignore-scripts
 npm run check     # TypeScript + kiểm thử lõi và Chrome
 npm run lab       # daemon 0.22.1 + Pi thật, model trả lời theo kịch bản local
-npm run journey   # Chrome trên ứng dụng mẫu: chỉ bản lưu thật mới đạt
+npm run journey   # 7 ca Chrome: lưu và mở lại đúng mẫu, giữ màu và mô tả
 ```
 
 Trong workspace mở **chat mới → Profiles → Flow · Lead** (một repo) hoặc **Flow · Supervisor** (nhiều repo), rồi gửi mục tiêu. Với [chế độ tự chủ](docs/04-van-hanh.md), agent làm việc trong phạm vi cấp trước, báo cáo qua chat và để lại phần cần mắt người cho bạn xem sau. Dùng **Command Center → Open Paseo Flow → Làm mới** khi cần duyệt quyền, xem ảnh, nghiệm thu hay xử lý vướng mắc. Nút + Lead / + Supervisor trong bảng vẫn dùng được. [Cài đặt và khôi phục](docs/04-van-hanh.md) · [Vì sao không chỉ dùng profile?](docs/02-thiet-ke.md#profile)

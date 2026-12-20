@@ -2,6 +2,9 @@ import { createHash, randomUUID } from 'node:crypto'
 import { execFile, execFileSync, spawnSync } from 'node:child_process'
 import {
   existsSync,
+  copyFileSync,
+  constants,
+  accessSync,
   lstatSync,
   mkdirSync,
   readFileSync,
@@ -13,7 +16,7 @@ import {
 } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { z } from 'zod'
-import { key, text, type Data } from '../shared/model.ts'
+import { key, text, assertion, type Data } from '../shared/model.ts'
 
 export function requireThat(value: unknown, message: string): asserts value {
   if (!value) throw new Error(message)
@@ -26,6 +29,8 @@ const check = z.strictObject({
   report: z.enum(['visual', 'journey', 'design']).optional(),
   requires: z.array(key).optional(),
   approval: z.boolean().optional(),
+  assertions: z.array(assertion).min(1).max(64).optional(),
+  needs: z.array(text).max(32).optional(),
   timeout: z.number().int().min(1).max(600).default(90),
 })
 const repo = z.strictObject({
@@ -36,6 +41,17 @@ const repo = z.strictObject({
   critical: z.boolean().default(false),
   autonomous: z.boolean().optional(),
   checks: z.array(check).default([]),
+  rules: z
+    .array(
+      z.strictObject({
+        // Always required unless limited to a source phrase or a changed subtree.
+        phrases: z.array(text).min(1).optional(),
+        paths: z.array(text).min(1).optional(),
+        assertions: z.array(assertion).min(1),
+        critical: z.boolean().optional(),
+      }),
+    )
+    .optional(),
   hints: z.array(text).max(8).default([]),
 })
 export type Repo = z.infer<typeof repo>
@@ -49,18 +65,36 @@ function git(cwd: string, ...args: string[]) {
     stdio: ['ignore', 'pipe', 'pipe'],
   })
 }
-function child(parent: string, path: string) {
+export function child(parent: string, path: string) {
   const rel = relative(parent, path)
   return rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel)
 }
-export function loadRepos(dir: string) {
+export function missingRequirements(r: Repo, c: Check) {
+  const [cmd] = c.argv
+  const executable = (path: string) => {
+    try {
+      accessSync(path, constants.X_OK)
+      return lstatSync(realpathSync(path)).isFile()
+    } catch {
+      return false
+    }
+  }
+  const ready = cmd.includes('/')
+    ? executable(resolve(r.path, cmd))
+    : process.env.PATH?.split(':').some((dir) => executable(join(dir, cmd)))
+  return [...(ready ? [] : [cmd]), ...(c.needs ?? []).filter((file) => !existsSync(resolve(r.path, file)))]
+}
+export function loadRepos(dir: string, allowMissing = false) {
   const repos = z
     .array(repo)
     .min(1)
     .parse(JSON.parse(readFileSync(join(dir, 'repos.json'), 'utf8')))
+  const available: Repo[] = []
   for (const r of repos) {
     requireThat(isAbsolute(r.path), 'Use absolute repo paths')
+    if (allowMissing && !existsSync(r.path)) continue
     r.path = realpathSync(r.path)
+    available.push(r)
     requireThat(
       realpathSync(git(r.path, 'rev-parse', '--show-toplevel').trim()) === r.path,
       'Expected Git checkout root',
@@ -71,13 +105,20 @@ export function loadRepos(dir: string) {
       'Duplicate or nested checkout',
     )
     requireThat(new Set(r.checks.map((c) => c.name)).size === r.checks.length, 'Duplicate check')
+    for (const c of r.checks)
+      if (c.assertions) {
+        requireThat(
+          new Set(c.assertions).size === c.assertions.length && c.report === 'journey',
+          'Assertions require a structured journey report',
+        )
+      }
     for (const prefix of r.writable)
       requireThat(child(r.path, resolve(r.path, prefix)) && !isAbsolute(prefix), 'Invalid write scope')
   }
-  return repos
+  return available
 }
 // Include staged, unstaged and new files without modifying the index. Ignored artifacts are not source.
-export function fingerprint(repos: Repo[]) {
+export function fingerprint(repos: Repo[], legacy = false) {
   const digest = createHash('sha256')
   for (const r of repos) {
     const head = git(r.path, 'rev-parse', '--verify', 'HEAD').trim()
@@ -91,6 +132,12 @@ export function fingerprint(repos: Repo[]) {
       '--ignore-submodules=none',
     )
     digest.update(JSON.stringify([r, head, status]))
+    if (!legacy) {
+      digest.update(git(r.path, 'rev-parse', '--abbrev-ref', 'HEAD'))
+      digest.update(git(r.path, 'diff', '--cached', '--raw', '--no-abbrev', '--no-renames', '-z', 'HEAD'))
+      const stat = lstatSync(r.path)
+      digest.update(JSON.stringify([stat.dev, stat.ino]))
+    }
     for (const line of status.split('\0').filter(Boolean)) {
       const path = join(r.path, line.slice(3))
       const stat = lstatSync(path, { throwIfNoEntry: false })
@@ -145,7 +192,7 @@ export function editFile(r: Repo, path: string, before: string, after: string, p
     requireThat(!before && after, 'Creation requires empty before and nonempty after')
     mkdirSync(dirname(target), { recursive: true })
     writeFileSync(target, after, { flag: 'wx' })
-    return
+    return { path: relative(r.path, target), before: null, after: hash(after) }
   }
   requireThat(
     stat.isFile() && stat.nlink === 1 && realpathSync(target) === target && before,
@@ -158,15 +205,13 @@ export function editFile(r: Repo, path: string, before: string, after: string, p
       original.indexOf(before) === original.lastIndexOf(before),
     'Match must be unique',
   )
+  const updated = original.replace(before, () => after)
   const tmp = target + '.' + randomUUID()
   try {
-    writeFileSync(
-      tmp,
-      original.replace(before, () => after),
-      { flag: 'wx', mode: stat.mode },
-    )
+    writeFileSync(tmp, updated, { flag: 'wx', mode: stat.mode })
     requireThat(readFileSync(target, 'utf8') === original, 'Concurrent edit')
     renameSync(tmp, target)
+    return { path: relative(r.path, target), before: hash(original), after: hash(updated) }
   } finally {
     rmSync(tmp, { force: true })
   }
@@ -213,10 +258,10 @@ export class Store {
     this.file = join(dir, 'state.json')
   }
   read(): Data {
-    if (!existsSync(this.file)) return { version: 1, revision: 0, sessions: [], goals: [] }
+    if (!existsSync(this.file)) return { version: 2, revision: 0, sessions: [], goals: [] }
     const data = JSON.parse(readFileSync(this.file, 'utf8'))
     requireThat(
-      data.version === 1 && Array.isArray(data.goals) && Array.isArray(data.sessions),
+      (data.version === 1 || data.version === 2) && Array.isArray(data.goals) && Array.isArray(data.sessions),
       'Invalid Flow state',
     )
     return data
@@ -226,6 +271,15 @@ export class Store {
     mkdirSync(lock)
     try {
       const data = this.read()
+      if (data.version === 1) {
+        const backup = this.file + '.v1.bak'
+        if (!existsSync(backup)) copyFileSync(this.file, backup, constants.COPYFILE_EXCL)
+        requireThat(
+          readFileSync(backup).equals(readFileSync(this.file)),
+          'Check existing v1 backup before upgrading',
+        )
+        data.version = 2
+      }
       const result = fn(data)
       requireThat(!(result instanceof Promise), 'Asynchronous transaction')
       data.revision++

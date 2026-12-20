@@ -82,7 +82,15 @@ async function run() {
         }
         argv = [process.execPath, 'e2e/center-r7-access.mjs']
       } else throw Error('Missing private dependencies for requested journey')
-      const job = start(cwd, argv, { ...extra, TMPDIR: tmp })
+      // Only carry observations produced by this invocation, never infer them from a PASS count.
+      const observations = join(tmp, 'observations.json')
+      const job = start(cwd, argv, {
+        ...extra,
+        TMPDIR: tmp,
+        FLOW_OBSERVATIONS: observations,
+        FLOW_RUN_ID: process.env.FLOW_RUN_ID ?? '',
+        FLOW_CANDIDATE: process.env.FLOW_CANDIDATE ?? '',
+      })
       try {
         const code = await job.done
         const log = job.log().replace(/\x1b\[[0-9;]*m/g, '')
@@ -144,7 +152,17 @@ async function run() {
                 (log.match(/^FAIL at ([^:\n]{1,90}):/m)?.[1] ??
                   (code === 0 ? 'receipt mismatch' : 'private services or checks')),
             )
+          const observed = existsSync(observations)
+            ? z
+                .strictObject({
+                  runId: z.uuid(),
+                  candidate: z.string(),
+                  observations: z.array(z.unknown()).max(64),
+                })
+                .parse(JSON.parse(readFileSync(observations, 'utf8')))
+            : undefined
           save(out, {
+            ...observed,
             summary: `${mode}: ${ok && code === 0 ? 'PASS' : 'FAIL / chưa xác minh'} (exit ${code}) · ${detail ?? 'no assertions'}`,
             pictures,
           })

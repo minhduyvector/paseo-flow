@@ -7,7 +7,7 @@
 1. Trong Paseo, mở workspace của dự án → **chat mới** → bộ chọn **Profiles**. Chọn trước tin nhắn đầu tiên. Không đổi profile trên chat cũ để chuyển sang Flow.
 2. Chọn **Flow · Lead** khi làm trong một repo. Chọn **Flow · Supervisor** khi phải chứng minh kết quả qua nhiều repo, kể cả trường hợp sửa Web nhưng phải chạy với Backend. Ở chế độ tự chủ chỉ tạo **một** chat Supervisor, ví dụ ở Web cho việc Web + Backend. Khi cần giao việc, Supervisor có thể mở lại đúng workspace đã đăng ký trong phạm vi Goal, kể cả workspace từng lưu trữ. Ở chế độ thủ công mở sẵn các workspace liên quan. Có Figma thì mở từ **Web hoặc Central**, không từ Backend.
 3. Nhắn như nói với một kỹ sư: ai cần làm gì, sau đó phải thấy gì, điều gì không được thay đổi. Có thiết kế thì gửi link đúng frame. Không cần tự gọi tool hoặc dựng đội.
-4. **Với chế độ tự chủ**, cứ để agent làm và đọc kết quả trong chat. Không có thẻ quyết định. Không cần để bảng Flow mở. Nếu muốn xem ảnh, kiểm tra quyền, dừng hoặc xem lại sau, dùng **Command Center → Open Paseo Flow → Làm mới**.
+4. **Với chế độ tự chủ**, cứ để agent làm và đọc kết quả trong chat. Vẫn cần duyệt kế hoạch sửa có nhiều repo, nối tiếp, tin nguồn không rõ và các phép kiểm cần quyền riêng. Không cần để bảng Flow mở. Nếu muốn xem ảnh, kiểm tra quyền, dừng hoặc xem lại sau, dùng **Command Center → Open Paseo Flow → Làm mới**.
 5. Agent báo kết quả, những gì đã thử và phần chưa chứng minh. **Đã bàn giao · chưa nghiệm thu** nghĩa là đã kết thúc công việc tự động, còn phần cần mắt người. Không giữ quyền ghi hoặc đợi tin nhắn để bàn giao. Chỉ xác nhận sau khi đã xem đúng phiên bản. **Đã nghiệm thu** không phải đã commit, merge hoặc phát hành.
 
 ### Giao việc trước khi đi ngủ
@@ -60,12 +60,19 @@ Frame mẫu có nút **Xem trạng thái hệ thống**. `vector-hub-central/e2e
 | Đã bàn giao · chưa nghiệm thu | Không bắt buộc thao tác. Có thể xem và duyệt sau nếu phiên bản chưa thay đổi, không đánh thức agent. |
 | Chờ duyệt | Xem kế hoạch và quyền. Duyệt kế hoạch không đồng nghĩa duyệt sản phẩm. |
 | Chờ duyệt ảnh | Mở **Figma** nếu có, **Hiện tại** ở mọi kích thước, **Chuẩn** và **Sai lệch** nếu có. Khi chiều cao thay đổi, xem hai ảnh và số đo thay vì ảnh tô khác biệt. Lần đầu chưa có chuẩn. |
-| Ảnh đúng và muốn giữ làm mốc | Ghi lý do → **Duyệt ảnh hiện tại làm chuẩn**. Chỉ dùng cho thay đổi chủ ý; mốc áp dụng cho các lần chạy sau trên môi trường tương ứng. |
-| Ảnh sai | Không duyệt. Nhắn phiên chạy phép kiểm: “390 px xuống dòng sai; trả lại yêu cầu sửa, giữ chuẩn cũ”. Tester không sửa code; yêu cầu bàn giao `changes` cho Lead. Nếu Goal chỉ đọc, mở Goal sửa riêng. |
+| Ảnh đúng cho lần này | Ghi lý do → **Chấp nhận lần này**. Không đổi mốc. Một gói ảnh áp dụng cho tất cả tiêu chí cùng phép kiểm. Nếu mốc đã đổi, không ghi đè, xem lại hoặc chụp lại ở lượt nối tiếp. |
+| Ảnh đúng và muốn giữ làm mốc | Ghi lý do → **Chấp nhận và đặt làm chuẩn**. Chỉ dùng cho thay đổi chủ ý; mốc áp dụng cho các lần chạy sau trên môi trường tương ứng. |
+| Ảnh sai | Ghi chú “390 px xuống dòng sai” → **Yêu cầu sửa**. Flow báo cho phiên chủ, không thay ảnh chuẩn. Nếu đã bàn giao, mở chat chủ và yêu cầu nối tiếp thay vì tự chạy lại. Nếu Goal chỉ đọc, mở Goal sửa riêng. |
 | Nghiệm thu thủ công | Sau khi tự kiểm, ghi kích thước, hành động, kết quả và ngoại lệ được phép → **Tôi đã kiểm chứng**. Không dùng nút này để bỏ qua test đỏ. |
 | Chưa đạt / bản đã thay đổi | Đọc tiêu chí thiếu. Code đổi ở một trong các repo thì cần kiểm lại bản tích hợp. Kiểm tra lịch sử trước khi chạy lại, không bấm gửi liên tục. |
 
 Khi duyệt UX, thử tìm hành động mà không có hướng dẫn, dùng Tab và Enter, gây lỗi, thử lại và mở lại dữ liệu. Có thấy đang lưu, lỗi nằm ở đâu, dữ liệu nào sẽ công khai? Đừng dùng ảnh tĩnh để kết luận những việc đó.
+
+## Chỉnh tiếp và xử lý phản đối
+
+Trong chính chat chủ, nhắn “Chỉnh thêm khoảng cách trên bản vừa làm, giữ các tiêu chí trước”. Agent dùng `continueFrom` với ID Goal cũ; xem phạm vi và duyệt lại. Cùng checkout, chính sách, chủ, thiết kế, phiên bản và tiêu chí; không tự mở thêm quyền. Chỉ file do Flow đã ghi mới được chuyển tiếp, không mang bằng chứng cũ sang. Nếu có thay đổi ngoài Flow trên checkout ghi, kể cả ở file khác, Flow dừng để đối chiếu thay vì tự hòa giải. Không tự stash, reset hoặc commit.
+
+`changes` của Tester hoặc Reviewer tạo phản đối có ID tác vụ. Phiên độc lập cùng vai và repo phải kiểm lại bản cuối rồi nêu `resolves` với các ID đã xử lý và bằng chứng. Chỉ báo `done` chung chung không đủ. Khi bản cũ là **lý do duy nhất** khiến Tester/Reviewer bị chặn, agent trả `blocked` với `staleAssignment:true`; cha có thể yêu cầu thay một lần nếu phiên đã rảnh, không có tin chờ, việc nền hay phép kiểm đang chạy. Nếu không chắc, dừng để kiểm tra.
 
 ## Ai làm gì và khi nào dừng?
 

@@ -8,7 +8,13 @@ import { DaemonClient, type WebSocketLike } from '@getpaseo/client/internal/daem
 import WebSocket from 'ws'
 import { profiles } from '../plugin/server/profiles.ts'
 import { roles, models, thinking } from '../plugin/shared/model.ts'
-import { Store, requireThat as ensure, loadRepos, fingerprint } from '../plugin/server/repo.ts'
+import {
+  Store,
+  requireThat as ensure,
+  loadRepos,
+  fingerprint,
+  missingRequirements,
+} from '../plugin/server/repo.ts'
 import { Flow } from '../plugin/server/flow.ts'
 
 const {
@@ -94,7 +100,13 @@ function doctor() {
       'write:',
       r.writable,
       'checks:',
-      r.checks.map((c) => c.name),
+      r.checks.map((c) => ({
+        name: c.name,
+        missing: missingRequirements(r, c),
+        approval: !!c.approval,
+        assertions: c.assertions,
+        verified: false,
+      })),
     )
   const store = new Store(dir)
   console.log('State revision:', store.read().revision)
@@ -164,26 +176,31 @@ async function configureProfiles(remove: boolean) {
   }
 }
 function summary() {
-  const f = new Flow(loadRepos(dir), new Store(dir))
+  const f = new Flow(loadRepos(dir, true), new Store(dir))
   const data = f.store.read()
+  const cache = new Map<string, string>()
   for (const g of data.goals) {
-    const v = f.view(g)
+    const v = f.view(g, cache)
     console.log(
       JSON.stringify({
         goal: v.request,
         created: new Date(v.created),
         durationMs: (v.closed ?? Date.now()) - v.created,
-        state: v.rejected
-          ? 'cancelled'
-          : v.closed
-            ? v.stale
-              ? 'historical'
-              : v.reviewLater
-                ? 'delivered-unreviewed'
-                : 'accepted'
-            : v.paused
-              ? 'paused'
-              : 'open',
+        goalId: v.id,
+        state: v.state,
+        decisionState: v.decisionState,
+        turns: v.tasks.reduce((n, t) => n + t.turns, 0),
+        estimatedTokens: v.tasks.every((t) => t.tokens != null && t.turns > 0)
+          ? v.tasks.reduce((n, t) => n + t.tokens!, 0)
+          : null,
+        estimatedUsd: v.tasks.every((t) => t.cost != null) ? v.tasks.reduce((n, t) => n + t.cost!, 0) : null,
+        stale: v.stale,
+        unavailable: v.unavailable,
+        decisionCandidate: v.decision,
+        currentCandidate: v.candidate || null,
+        nextAction: v.nextAction,
+        writeRepos: v.writeRepos,
+        feedback: v.feedback,
         gaps: v.gaps,
         health: v.health,
         tasks: v.tasks.length,
@@ -193,7 +210,11 @@ function summary() {
           (e) =>
             e.pending &&
             e.candidate === v.candidate &&
-            v.evidence.findLast((x) => x.candidate === v.candidate && x.criterion === e.criterion) === e,
+            v.evidence.findLast(
+              (x) =>
+                x.candidate === v.candidate &&
+                (x.criteria?.includes(e.criterion) ?? x.criterion === e.criterion),
+            ) === e,
         ).length,
       }),
     )

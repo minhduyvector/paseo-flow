@@ -147,32 +147,30 @@ function Dashboard({ host, workspaceId, theme, navigation }: PluginWorkspacePane
       {b?.goals.map((g) => {
         const owner = g.tasks[0].workspace === workspaceId
         const base = { goal: g.id, candidate: g.candidate }
-        const canReview = owner && !g.paused && (!g.closed || (g.reviewLater && !g.stale))
+        const canReview =
+          owner && !g.unavailable && !!g.writeRepos && !g.paused && (!g.closed || (g.reviewLater && !g.stale))
         const pending = g.evidence.filter(
           (e) =>
             e.pending &&
             e.candidate === g.candidate &&
-            g.evidence.findLast((v) => v.criterion === e.criterion && v.candidate === g.candidate) === e,
+            g.evidence.findLast(
+              (v) =>
+                (v.criteria?.includes(e.criterion) ?? v.criterion === e.criterion) &&
+                v.candidate === g.candidate,
+            ) === e,
         )
-        const state = g.rejected
-          ? 'Đã hủy'
-          : g.closed
-            ? g.stale
-              ? 'Bản hiện tại đã thay đổi'
-              : g.reviewLater
-                ? 'Đã bàn giao · chưa nghiệm thu'
-                : 'Đã nghiệm thu'
-            : g.paused
-              ? 'Đã dừng'
-              : !g.approved
-                ? 'Chờ duyệt'
-                : g.gaps.length
-                  ? pending.length
-                    ? g.autonomous
-                      ? 'Đang làm · ảnh xem sau'
-                      : 'Chờ duyệt ảnh'
-                    : 'Chưa đạt'
-                  : 'Chờ kết luận'
+        const state = {
+          historical:
+            'Lịch sử · ' + (g.decisionState === 'accepted' ? 'đã nghiệm thu bản cũ' : 'chưa nghiệm thu'),
+          cancelled: 'Đã hủy',
+          accepted: 'Đã nghiệm thu',
+          'delivered-unreviewed': 'Đã bàn giao · chưa nghiệm thu',
+          paused: 'Đã dừng',
+          'awaiting-approval': 'Chờ duyệt',
+          'changes-requested': 'Yêu cầu sửa',
+          open: 'Đang làm',
+          unverified: 'Chưa xác minh',
+        }[g.state]
         return (
           <View key={g.id} style={{ backgroundColor: c.surface1, padding: 14, gap: 10, borderRadius: 10 }}>
             <Text selectable style={{ color: c.foreground, fontSize: 17, fontWeight: '600' }}>
@@ -181,19 +179,50 @@ function Dashboard({ host, workspaceId, theme, navigation }: PluginWorkspacePane
             {line(
               `${state} · ${g.risk} · ${g.repos.join(', ')} · ${g.candidate.slice(0, 12)} · ${Math.round(((g.closed ?? Date.now()) - g.created) / 60000)} phút`,
             )}
+            {line(g.nextAction, !!g.unavailable || g.stale)}
+            {g.source && g.source.text !== g.request ? line('Yêu cầu gốc: ' + g.source.text) : null}
+            {g.feedback ? line('Phản hồi: ' + g.feedback, true) : null}
+            {g.continueFrom
+              ? line('Nối tiếp ' + g.continueFrom + ' · nhận lại file Flow đã sửa nếu bản còn khớp')
+              : null}
+            {g.decision ? line('Bản bàn giao: ' + g.decision.slice(0, 12)) : null}
             {g.design ? line('Figma · chỉ đọc: ' + g.design) : null}
             {line(
               'Phạm vi ghi: ' +
-                (g.changes ? b.grants.filter((x) => g.repos.includes(x.split(':')[0])).join(' · ') : 'không'),
+                (g.changes
+                  ? b.grants.filter((x) => g.writeRepos?.includes(x.split(':')[0])).join(' · ')
+                  : 'không'),
             )}
             {g.criteria.map((item, i) => {
               const k = g.id + ':' + i,
-                proof = g.evidence.findLast((e) => e.criterion === i + 1 && e.candidate === g.candidate)
+                proof = g.evidence.findLast(
+                  (e) =>
+                    (e.criteria?.includes(i + 1) ?? e.criterion === i + 1) && e.candidate === g.candidate,
+                )
               return (
                 <View key={k} style={{ gap: 6 }}>
                   {line(
                     `${proof?.pass ? '✓' : proof?.pending ? '◷' : proof ? '✗' : '○'} ${i + 1}. ${item.outcome} · ${item.kind} · ${item.proof}`,
                   )}
+                  {item.assertions?.map((id) => (
+                    <View key={id}>
+                      {line(
+                        id +
+                          ' · ' +
+                          (proof?.report?.observations?.find((o) => o.id === id)?.status ?? 'chưa kiểm'),
+                      )}
+                    </View>
+                  ))}
+                  {g.controlledChecks?.includes(item.proof)
+                    ? g.approvals?.includes(item.proof) &&
+                      (!g.approvalVersions?.[item.proof] || g.approvalVersions[item.proof] === g.candidate)
+                      ? line('Duyệt tối đa một lượt: ' + item.proof)
+                      : canReview && !g.closed && !g.run && g.approved
+                        ? btn('Cho chạy thêm một lần: ' + item.proof, () =>
+                            run({ ...base, action: 'approveRun', criterion: i + 1 }),
+                          )
+                        : null
+                    : null}
                   {canReview &&
                   g.approved &&
                   !proof &&
@@ -221,13 +250,13 @@ function Dashboard({ host, workspaceId, theme, navigation }: PluginWorkspacePane
             {g.tasks.map((t) => (
               <View key={t.id} style={{ gap: 4 }}>
                 <View style={row}>
-                  {btn(`${t.role} · ${t.repo} · ${t.state}`, () => open(t.id))}
+                  {btn(`${t.role} · ${t.repo} · ${t.state} ${t.verdict ?? ''}`, () => open(t.id))}
                   {owner && g.closed && t.parent
                     ? btn('Lưu trữ phiên con', () => run({ ...base, action: 'archive', task: t.id }))
                     : null}
                 </View>
                 {line(
-                  `${models[t.role]} · ${thinking(t.role)} · ${t.turns} lượt · token gần nhất: ${t.tokens || '—'}${t.cost == null ? '' : ' · $' + t.cost}`,
+                  `${models[t.role]} · ${thinking(t.role)} · ${t.turns} lượt · token ước tính: ${t.tokens || '—'}${t.cost == null ? '' : ' · $' + t.cost}`,
                 )}
                 {line(t.outcome)}
                 {t.report ? line(t.report) : null}
@@ -254,12 +283,18 @@ function Dashboard({ host, workspaceId, theme, navigation }: PluginWorkspacePane
                         )}
                         <TextInput
                           value={notes[r.id] ?? ''}
-                          placeholder="Lý do chấp nhận thay đổi giao diện"
+                          placeholder="Nhận xét hoặc lý do chấp nhận"
                           placeholderTextColor={c.foregroundMuted}
                           style={{ color: c.foreground, padding: 8 }}
                           onChangeText={(v) => setNotes({ ...notes, [r.id]: v })}
                         />
-                        {btn('Duyệt ảnh hiện tại làm chuẩn', () =>
+                        {btn('Chấp nhận lần này', () =>
+                          run({ ...base, action: 'acceptVisual', bundle: r.id, note: notes[r.id] }),
+                        )}
+                        {btn('Yêu cầu sửa', () =>
+                          run({ ...base, action: 'requestChanges', bundle: r.id, note: notes[r.id] }),
+                        )}
+                        {btn('Chấp nhận và đặt làm chuẩn', () =>
                           run({ ...base, action: 'baseline', bundle: r.id, note: notes[r.id] }),
                         )}
                       </>
@@ -269,7 +304,24 @@ function Dashboard({ host, workspaceId, theme, navigation }: PluginWorkspacePane
               })}
             {owner && !g.closed ? (
               <View style={row}>
-                {!g.approved && !g.paused
+                {g.paused && g.run ? (
+                  <View>
+                    {line(
+                      `Lượt ${g.run.id}: ${g.run.proof}. Kiểm tra tiến trình và dịch vụ trước khi xác nhận.`,
+                      true,
+                    )}
+                    <TextInput
+                      value={notes[g.id] ?? ''}
+                      placeholder="Kết quả đối chiếu"
+                      style={{ color: c.foreground }}
+                      onChangeText={(v) => setNotes({ ...notes, [g.id]: v })}
+                    />
+                    {btn('Xác nhận lượt đã dừng, không chạy lại', () =>
+                      run({ ...base, action: 'reconcile', task: g.run!.id, note: notes[g.id] }),
+                    )}
+                  </View>
+                ) : null}
+                {!g.unavailable && !!g.writeRepos && !g.approved && !g.paused
                   ? btn(g.changes ? 'Duyệt sửa và kiểm thử' : 'Duyệt đọc thiết kế / kiểm thử', () =>
                       run({ ...base, action: 'approve' }),
                     )

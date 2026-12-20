@@ -1,4 +1,4 @@
-import { gaps } from './flow.ts'
+import { covers, gaps } from './decision.ts'
 import { approveVisual } from './evidence.ts'
 import { randomUUID } from 'node:crypto'
 import type { PaseoApi } from '@getpaseo/client'
@@ -29,12 +29,13 @@ export async function dispatch(host: Host, p: PaseoApi, cmd: z.infer<typeof cont
       ensure(health.status === 'idle' && !health.running && !health.queued, 'Agent still busy')
       await p.agents.ref(t.id).archive()
     } else {
-      const reviewing = action === 'baseline' || action === 'confirm'
+      const visual = action === 'baseline' || action === 'acceptVisual' || action === 'requestChanges'
+      const reviewing = visual || action === 'confirm'
       ensure(!g.closed || (reviewing && g.reviewLater), 'Goal closed')
       let replacement: Awaited<ReturnType<Host['start']>> | undefined
       if (action === 'takeover') {
         ensure(
-          g.paused && !g.repos.some((n) => flow.busy.has(n)),
+          g.paused && !g.run && !g.repos.some((n) => flow.busy.has(n)),
           'Pause and let checks settle before takeover',
         )
         replacement = await host.start(p, workspace, root.role === 'supervisor' ? 'supervisor' : 'lead')
@@ -47,7 +48,7 @@ export async function dispatch(host: Host, p: PaseoApi, cmd: z.infer<typeof cont
             (!current.closed || (reviewing && current.reviewLater && current.decision === cmd.candidate)),
           'Goal changed',
         )
-        if (reviewing) flow.guard(current)
+        if (reviewing || action === 'approveRun' || action === 'resume') flow.guard(current)
         const t = current.tasks[0]
         if (action === 'pause') {
           current.paused = true
@@ -57,9 +58,23 @@ export async function dispatch(host: Host, p: PaseoApi, cmd: z.infer<typeof cont
           }
           return
         }
+        if (action === 'reconcile') {
+          ensure(
+            current.paused &&
+              current.run &&
+              cmd.task === current.run.id &&
+              cmd.note &&
+              !current.repos.some((n) => flow.busy.has(n)),
+            'Pause, verify no runner remains and confirm the interrupted run ID',
+          )
+          const runner = current.tasks.find((x) => x.id === current.run?.by)!
+          runner.notice = 'Đã đối chiếu lượt bị ngắt ' + current.run.id + ': ' + cmd.note
+          delete current.run
+          return
+        }
         if (action === 'cancel') {
           ensure(
-            current.paused && !current.repos.some((n) => flow.busy.has(n)),
+            current.paused && !current.run && !current.repos.some((n) => flow.busy.has(n)),
             'Pause and wait for checks before closing',
           )
           current.closed = Date.now()
@@ -80,7 +95,7 @@ export async function dispatch(host: Host, p: PaseoApi, cmd: z.infer<typeof cont
             updated: now,
             turns: 0,
             failures: 0,
-            tokens: 0,
+            tokens: null,
           }
           current.root = owner.id
           current.tasks.unshift(owner)
@@ -90,12 +105,41 @@ export async function dispatch(host: Host, p: PaseoApi, cmd: z.infer<typeof cont
           ensure(cmd.candidate === flow.candidate(current), 'Candidate changed; refresh')
           flow.approve(d, current)
         }
-        if (action === 'baseline') {
+        if (action === 'approveRun') {
+          const proof = current.criteria[(cmd.criterion ?? 0) - 1]?.proof
+          ensure(
+            proof &&
+              current.approved &&
+              !current.paused &&
+              !current.run &&
+              cmd.candidate === flow.candidate(current) &&
+              (!current.approvals?.includes(proof) ||
+                (current.approvalVersions?.[proof] && current.approvalVersions[proof] !== cmd.candidate)),
+            'Refresh and approve a single pending runner',
+          )
+          const [repo, name] = proof.split('/')
+          ensure(
+            flow.repo(repo).checks.some((c) => c.name === name && c.approval),
+            'Approval not required',
+          )
+          current.approvals = [...new Set([...current.approvals!, proof])]
+          current.approvalVersions = { ...current.approvalVersions, [proof]: cmd.candidate }
+          return t
+        }
+        if (visual) {
           ensure(
             cmd.note && cmd.bundle && cmd.candidate === flow.candidate(current),
             'Confirm this exact candidate with a note',
           )
-          const by = approveVisual(store, current, cmd.bundle, cmd.candidate, cmd.note)
+          const by = approveVisual(store, current, cmd.bundle, cmd.candidate, cmd.note, action)
+          if (action === 'requestChanges') {
+            agent = current.root
+            if (current.closed) {
+              current.reviewLater = false
+              return
+            }
+            return t
+          }
           const waiting = current.tasks.find(
             (x) => x.id === by && (x.state === 'active' || x.state === 'waiting'),
           )
@@ -111,8 +155,7 @@ export async function dispatch(host: Host, p: PaseoApi, cmd: z.infer<typeof cont
                 flow.repo(repo).checks.some((c) => c.name === check && c.report === 'visual')
               )
                 ensure(
-                  current.evidence.findLast((e) => e.candidate === cmd.candidate && e.criterion === i + 1)
-                    ?.pass,
+                  current.evidence.findLast((e) => e.candidate === cmd.candidate && covers(e, i + 1))?.pass,
                   'Review the browser evidence first',
                 )
             }
@@ -147,9 +190,13 @@ export async function dispatch(host: Host, p: PaseoApi, cmd: z.infer<typeof cont
         }
         if (action === 'resume') {
           ensure(
-            current.paused && current.approved && !current.repos.some((n) => flow.busy.has(n)),
+            current.paused &&
+              !current.run &&
+              current.approved &&
+              !current.repos.some((n) => flow.busy.has(n)),
             'Pause and wait for checks before resuming',
           )
+          flow.unchanged(current)
           current.paused = false
           for (const x of current.tasks.slice(1)) {
             if (
@@ -162,9 +209,12 @@ export async function dispatch(host: Host, p: PaseoApi, cmd: z.infer<typeof cont
         if (t.state === 'blocked' || t.state === 'revoked') t.state = 'active'
         return t
       })
+      if (action === 'requestChanges')
+        await host.alert(root, 'Có phản hồi ảnh. Xem flow_status và sửa trong phạm vi được cấp.')
       if (wake) {
         try {
           await host.verify(p, wake)
+          host.watch(wake)
           await p.agents
             .ref(wake.id)
             .send(`Flow: ${action}. Read flow_status; continue within the approved scope.`, {
@@ -180,10 +230,11 @@ export async function dispatch(host: Host, p: PaseoApi, cmd: z.infer<typeof cont
     }
   }
   const d = store.read()
+  const cache = new Map<string, string>()
   const views = d.goals
     .filter((g) => g.tasks.some((t) => t.workspace === workspace))
     .filter((g, i) => !g.closed || g.reviewLater || i < 10)
-    .map((g) => flow.view(g))
+    .map((g) => flow.view(g, cache))
   if (action === 'board')
     for (const v of views.filter((v) => !v.closed)) {
       await Promise.all(

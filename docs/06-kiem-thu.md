@@ -45,3 +45,49 @@ Bảng chỉ tải từng PNG khi mở. Xem mã bằng chứng trong bảng, sau
 Người quản trị thêm phép kiểm một lần vào `repos.json`. Ví dụ sao chép cấu hình `web/founder-bento`, đổi `name` thành `founder-min` và đối số JSON cuối thành `{"path":"/preview/founder-template-bento-min","ready":"[data-template=BENTO]","widths":[390,1440]}` (một chuỗi JSON trong `argv`). Giữ `kind: check`, `report: visual`, `marker: FLOW:quality:OK`. Chọn trạng thái có dữ liệu mẫu ổn định, selector chỉ đúng trang. Có thể thêm `theme: dark`, `trace: true` hoặc `video: true`. `path` phải ở preview localhost; trang cần đăng nhập hoặc ghi dữ liệu phải dùng runner riêng. Kiểm tra `doctor` và reload khi đã đóng các Goal. Agent không tự thêm lệnh hay truy cập URL tùy ý.
 
 Bản sao tạm gồm file Git và file mới không bị bỏ qua, trừ file đã xóa. Đầu vào không phù hợp như symlink hoặc `.env` thật bị từ chối. Commit phục vụ `git archive` chỉ tồn tại trong repo tạm, không ghi vào Git sản phẩm. Kiểm tra trước/sau không thay thế cách ly hệ điều hành: lệnh repo vẫn chạy dưới tài khoản daemon và có thể dùng mạng để cài phụ thuộc. Khi bị ngắt đột ngột hãy kiểm tra tiến trình con, thư mục `flow-qa-*` và dự án Docker riêng của lần chạy; không dọn toàn máy, không dùng `docker system prune`. Chỉ dùng checkout và dữ liệu thử tin cậy.
+
+## Bằng chứng theo hành vi
+
+`flow_status` trả tên phép kiểm, phụ thuộc, quyền từng lượt, `assertions` (các quan sát có thể chứng minh) và `missing` (điều kiện cục bộ còn thiếu). `needs` là các file/thư mục tuyệt đối hoặc tính từ repo. `doctor` không chạy script, không chứng nhận dịch vụ, Docker, trình duyệt hay quota. `quality` chỉ bổ sung cấu hình còn thiếu, không tự nâng cấp cấu hình cũ.
+
+Một `check` không có báo cáo ảnh hay quan sát chỉ là kiểm bổ trợ, không thể tự đóng việc. Với yêu cầu thuần thao tác thủ công, thêm `manual` khi thích hợp. `journey` cũ dùng marker vẫn dựa vào nội dung runner do quản trị viên duyệt. Để ràng buộc hành vi cụ thể, khai báo **cả** danh mục và `rules` tại repo, không chỉ nhắc trong prompt. Ví dụ rút gọn cho một runner **đã được bổ sung đo lường**, không phải khai báo rằng dự án thật đã có đủ ca:
+
+```json
+{
+  "name": "web",
+  "path": "/absolute/path/to/web",
+  "writable": ["src/profile"],
+  "rules": [{
+    "phrases": ["lưu mẫu", "giữ màu"],
+    "paths": ["src/profile/save"],
+    "critical": true,
+    "assertions": ["preview.B", "reopen.B", "color.unchanged", "description.unchanged"]
+  }],
+  "checks": [{
+    "name": "founder",
+    "kind": "journey",
+    "report": "journey",
+    "argv": ["node", "/trusted/founder.mjs"],
+    "needs": ["/trusted/founder.mjs"],
+    "marker": "REPORT READY",
+    "approval": true,
+    "assertions": ["preview.B", "reopen.B", "color.unchanged", "description.unchanged"]
+  }]
+}
+```
+
+Quy tắc áp dụng khi một cụm từ xuất hiện trong tin nguồn, yêu cầu hoặc tiêu chí (không phân biệt hoa thường), **hoặc** lúc chuẩn bị ghi trong một đường dẫn đã nêu. Không có hai bộ lọc thì luôn áp dụng. Thiếu quan sát hoặc sai mức rủi ro sẽ bị từ chối, không tự nâng quyền. Đây không phải bộ hiểu mọi cách diễn đạt. Đặt quy tắc theo vùng ghi hoặc luôn áp dụng nếu không thể dựa vào từ ngữ. Các repo phụ thuộc vẫn cần `requires` và phép kiểm riêng khi critical.
+
+Mỗi tiêu chí chọn `proof: "web/founder"` và mảng `assertions` tương ứng. Các tiêu chí cùng proof dùng chung một lần chạy của cùng người trên một bản. Runner phải ghi `report.json` trong `FLOW_OUTPUT`, ví dụ mã **sau khi đã đo** từng giá trị thực tế:
+
+```js
+writeFileSync(join(process.env.FLOW_OUTPUT, 'report.json'), JSON.stringify({
+  runId: process.env.FLOW_RUN_ID,
+  candidate: process.env.FLOW_CANDIDATE,
+  summary: 'Founder: chọn, lưu và mở lại bằng phiên mới',
+  pictures: [],
+  observations: measuredResults // [{id: 'reopen.B', status: 'pass'}, ...]
+}))
+```
+
+Với `bin/quality.ts`, script tích hợp bên trong có thể ghi `{runId,candidate,observations}` vào đường dẫn `FLOW_OBSERVATIONS` do Flow cấp; chỉ bật cùng danh mục đã cấu hình. Không tự suy kết quả từ số test PASS. Sai lượt, sai bản, ID trùng/ngoài danh mục, thiếu, `skipped` hoặc `unknown` không đủ nghiệm thu. `fail` là lỗi sản phẩm; thiếu môi trường (mã thoát 75) hoặc không xác định thì chưa xác minh. Vẫn cần mã thoát 0 và marker đúng. Không đưa bí mật vào yêu cầu hay báo cáo. Xem `tests/journey.ts` để chạy đủ bảy ca mẫu, không cần repo sản phẩm.

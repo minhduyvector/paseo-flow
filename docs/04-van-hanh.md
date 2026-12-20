@@ -1,4 +1,4 @@
-# 04 · Vận hành Paseo Flow 0.2
+# 04 · Vận hành Paseo Flow 0.2.3
 
 [Trang chính](../README.md) · [Nghiệm thu](01-nghiem-thu.md) · [Đánh giá](03-danh-gia.md)
 
@@ -8,7 +8,7 @@ Yêu cầu: macOS hoặc Linux, Node 24 (tối thiểu 22.18), Git, npm, Pi 1.10
 
 - `npm run check` chạy TypeScript và các ca lỗi trên checkout tạm và kiểm thử ảnh bằng Google Chrome, không sửa repo sản phẩm.
 - `npm run lab` dùng CLI/daemon trong `node_modules`, nhà riêng tạm, cổng loopback, không ghép relay. Pi gọi máy chủ model giả lập nội bộ. Thử mở bảng qua RPC, tạo Lead tự chủ, Engineer thực hiện, kiểm chứng, bàn giao; Supervisor giao qua workspace, Scout đọc, Test Engineer kiểm tra, Reviewer đọc thay đổi; dừng và thay phiên chủ. Không đánh giá năng lực suy luận thực của model hoặc giao diện Desktop.
-- `npm run journey` cần Google Chrome. Dùng ứng dụng mẫu, hồ sơ trình duyệt mới và hai kích thước màn hình. Không truy cập Vector Hub. Một bản chỉ có bố cục và một bản chỉ đổi trong bộ nhớ phải bị loại, bản lưu lại mới được chấp nhận.
+- `npm run journey` cần Google Chrome. Dùng ứng dụng mẫu, hồ sơ trình duyệt mới và hai kích thước màn hình. Không truy cập Vector Hub. Năm bản sai phải bị loại (bố cục, bộ nhớ, sai mẫu, mất màu, mất mô tả). Thiếu dịch vụ là chưa xác minh. Chỉ bản đúng cả bốn quan sát được chấp nhận.
 - `npm run flow -- doctor --home "$HOME/.paseo"` đọc phiên bản daemon, catalog Pi, kiểm tra ID và mức suy luận; nếu có policy thì kiểm tra repo, phạm vi, tên phép kiểm và trạng thái khóa. Không khởi chạy tác vụ model. Có trong catalog không chứng minh còn quota.
 
 ## 2. Chuẩn bị cho một daemon được phép
@@ -58,7 +58,8 @@ Ví dụ: “Ở Web hãy sửa lỗi chọn mẫu B rồi mở lại trở về
 
 `autonomous: true` trong một mục của `repos.json` là quyền cấp trước cho phiên Flow mới, không phải tùy chọn do model quyết định. Chỉ bật cho repo tin cậy. Mọi repo trong Goal phải cùng bật. Nếu bỏ trường này hoặc đặt `false`, việc chỉnh sửa và đọc Figma cần duyệt theo từng kế hoạch như trước. Không đổi cấu hình khi còn Goal đang mở. Sao lưu, kiểm tra `doctor` và reload sau khi sửa.
 
-- Dù tự chủ, `approval: true` của từng check vẫn bắt buộc duyệt. Muốn chạy qua đêm, chỉ đặt `approval: false` cho các runner riêng đã kiểm tra. Trên máy Vector Hub: Web, Central và Backend bật `autonomous`; ba hành trình `founder-journey`, `founder-api`, `access-journey` dùng dữ liệu mẫu và đã cấp trước. `quality --private` cài mới vẫn mặc định yêu cầu duyệt. Khi quay lại chế độ thủ công, đặt lại `approval: true` cho ba hành trình này.
+- `approval: true` yêu cầu duyệt **một lượt thực thi cho mỗi phép kiểm** trong kế hoạch, kể cả khi có nhiều tiêu chí cùng dùng. Lượt đã khởi động tiêu quyền ngay cả khi thất bại. Nút **Cho chạy thêm một lần** gắn với bản đang xem. Nếu Lead và Tester đều cần chạy thì cần hai lượt riêng. Với việc critical nên để Tester chạy trực tiếp trên bản cuối. `quality --private` mặc định yêu cầu duyệt. Kiểm tra cấu hình thật, không suy quyền từ tên repo.
+- Mọi Goal sửa nhiều repo trong phạm vi đều phải duyệt, kể cả khi chỉ ghi một repo. `changes:true` với nhiều repo buộc liệt kê `writeRepos` (ví dụ `['web']` trong phạm vi Web + Backend). Một repo có thể suy ra từ `changes`. Repo còn lại chỉ được đọc và chạy phép kiểm đã chọn trong kế hoạch. Phạm vi này giới hạn `flow_edit`, không cách ly tiến trình hệ điều hành. Nối tiếp việc cũ hoặc không đối chiếu được tin nguồn cũng cần duyệt.
 - Chỉ sửa trong `writable`, bảo vệ file đã thay đổi trước lúc nhận việc, không mở rộng quyền Git. Sửa và kiểm thử không có nghĩa là cho phép đẩy code, deploy hoặc ghi dữ liệu thật. Luôn dùng repo tin cậy: không có sandbox cấp hệ điều hành.
 - Sau khi đủ mọi phép kiểm tự động và review bắt buộc, Flow kết thúc công việc và trả quyền ghi, kể cả khi còn tiêu chí thủ công hoặc ảnh mới. CLI ghi `delivered-unreviewed`, không phải `accepted`. Duyệt sau chỉ có hiệu lực với đúng phiên bản bàn giao; không gọi lại model. Ảnh khác chuẩn không tự thay thế chuẩn.
 
@@ -83,9 +84,9 @@ Ví dụ một mục trong mảng `repos.json` (thay các đường dẫn và cu
 }
 ```
 
-`flow_goal` gắn từng tiêu chí với tên `repo/check` và loại `check` hoặc `journey`. `manual` cần `proof: human`, chỉ người ở bảng Flow xác nhận cùng ghi chú cho phiên bản hiện tại. Agent không tự khai báo một lệnh bất kỳ là bằng chứng. Phép kiểm khớp khi mã thoát bằng 0 **và** stdout có một dòng đúng marker. `marker` không phải chữ ký tin cậy: chính runner phải xác nhận đúng bản đang phục vụ, không có ca bị bỏ qua, và trạng thái sau hành động. Cấu hình `critical: true` để bắt buộc mỗi repo có một phép kiểm tự động do Test Engineer chạy và một Reviewer độc lập trên cùng bản cuối. Khi chưa có runner tích hợp, chọn xác minh tay cho hành trình; không thay bằng lint hay typecheck.
+`flow_goal` gắn từng tiêu chí với tên `repo/check` và loại `check` hoặc `journey`. `manual` cần `proof: human`, chỉ người ở bảng Flow xác nhận cùng ghi chú cho phiên bản hiện tại. Agent không tự khai báo một lệnh bất kỳ là bằng chứng. Phép kiểm khớp khi mã thoát bằng 0 **và** stdout có một dòng đúng marker. `marker` không phải chữ ký tin cậy: chính runner phải xác nhận đúng bản đang phục vụ, không có ca bị bỏ qua, và trạng thái sau hành động. Cấu hình `critical: true` để bắt buộc mỗi repo có phép kiểm hành vi (không chỉ ảnh), Tester trực tiếp chạy các phép kiểm bắt buộc và Reviewer độc lập trên cùng bản cuối. Xem [hợp đồng quan sát](06-kiem-thu.md#bằng-chứng-theo-hành-vi). Khi chưa có runner tích hợp, chọn xác minh tay cho hành trình; không thay bằng lint hay typecheck.
 
-Dấu phiên bản bao gồm cấu hình repo, Git HEAD, trạng thái file và nội dung thay đổi kể cả file mới không bị Git bỏ qua, trên **tất cả** repo của Goal. Không bao gồm dữ liệu dịch vụ, biến môi trường hay file bị bỏ qua. Khi code đổi, kết quả cũ vẫn lưu để đối chiếu nhưng không đủ để nghiệm thu. Khi kiểm tra đang chạy, chặn sửa trong các repo liên quan. Flow không merge nhánh, không tự triển khai. Phải kiểm lại nếu bản tích hợp khác bản đã thử.
+Dấu phiên bản bao gồm cấu hình repo, định danh thư mục, nhánh, Git HEAD, nội dung đã stage, trạng thái file và nội dung thay đổi kể cả file mới không bị Git bỏ qua, trên **tất cả** repo của Goal. Không bao gồm dữ liệu dịch vụ, biến môi trường hay file bị bỏ qua. Khi code đổi, kết quả cũ vẫn lưu để đối chiếu nhưng không đủ để nghiệm thu. Khi kiểm tra đang chạy, chặn sửa trong các repo liên quan. Flow không merge nhánh, không tự triển khai. Phải kiểm lại nếu bản tích hợp khác bản đã thử.
 
 ## 5. Khi xảy ra sự cố
 
@@ -93,11 +94,15 @@ Dấu phiên bản bao gồm cấu hình repo, Git HEAD, trạng thái file và 
 - **Có tin bị giữ, agent đứng im, 429 hoặc sai model:** làm mới, xem phiên và hàng đợi. Không tự phát lại. Flow nhắc khi chưa có tiến triển sau khi giao việc, không tự hủy test dài. Ba lần kiểm cùng phép thử/tiêu chí/bản/agent hoặc ba lần giao cùng vai trò cùng repo từ một người giao là giới hạn. Không tự đổi model.
 - **Dừng quyền Flow** khóa thao tác thay đổi và yêu cầu ngắt phép kiểm. Không phải nút dừng toàn máy: kiểm tra Pi, terminal và tiến trình con còn chạy. Không tự xóa dữ liệu, phiên, worktree hoặc hàng đợi. Dùng Stop của Paseo nếu cần dừng lượt AI.
 - **Tiếp tục:** sau khi đã kiểm tra, phiên bị chặn ở cấp dưới sẽ bị thu hồi; người phụ trách đối chiếu trước khi giao lại. **Thay phiên chủ** chỉ khi đang dừng và đã kiểm tra người ghi cũ. Thao tác giữ mục tiêu, thu hồi quyền phiên cũ, tạo phiên chủ mới và vẫn dừng tới khi chọn Tiếp tục. **Hủy mục tiêu** đóng việc, không hoàn tác file.
-- **Sau khởi động lại:** mở lại bảng. `state.json` lưu quyết định, phiên, bằng chứng. Không tái phát tin nhắn hay tự chạy lại lệnh dang dở. Cảnh báo theo hẹn giờ chỉ sống trong tiến trình hiện hành. Nếu có `state.json.lock` sót lại, dừng plugin, xác nhận không còn tiến trình ghi, sao lưu cả thư mục, kiểm tra trạng thái trước khi di chuyển khóa ra ngoài. Không khôi phục bằng cách sửa database Paseo.
+- **Sau khởi động lại:** mở lại bảng. `state.json` lưu quyết định, phiên, bằng chứng. Không tái phát tin nhắn hay tự chạy lại lệnh dang dở. Khi runtime Flow nạp lại, cảnh báo được đặt lại theo thời điểm đã lưu. Nếu còn lượt kiểm chưa đối chiếu, dừng quyền Flow, kiểm tra tiến trình con, tài nguyên thử và hàng đợi. Chỉ sau khi chắc chắn đã ngừng, nhập ghi chú rồi xác nhận đúng mã lượt bị ngắt. Không tự chạy lại. Tiếp tục và kiểm lại, xin quyền mới nếu cần. Nếu file lệch dấu phiên bản đã lưu, giữ nguyên file, kiểm tra diff thủ công rồi hủy hoặc lập việc mới. Nếu có `state.json.lock` sót lại, dừng plugin, xác nhận không còn tiến trình ghi, sao lưu cả thư mục, kiểm tra trạng thái trước khi di chuyển khóa ra ngoài. Không khôi phục bằng cách sửa database Paseo.
 - **Lưu trữ:** chỉ phiên con của mục tiêu đã đóng, không chạy và không có tin chờ. Kiểm tra thêm công việc nền trước khi bấm. Flow không xóa worktree. `workspace.archive.before` cảnh báo khi còn việc; không dùng force.
-- **Thông tin vận hành:** `npm run flow -- status --home "$PASEO_HOME"` đọc tình trạng từ đĩa. Chỉ số token trong bảng là số gần nhất do host cung cấp, không phải hóa đơn hay tổng ngân sách.
+- **Thông tin vận hành:** `npm run flow -- status --home "$PASEO_HOME"` đọc tình trạng từ đĩa. Bảng và CLI ước tính số token vào + ra và USD từ chênh lệch số liệu tích lũy Pi theo phiên, kể cả lượt đóng Goal. Pi có thể công bố muộn. Thiếu dữ liệu, số liệu không tăng, lượt thiếu ID hoặc bị đảo thứ tự có thể cho `null`/`—`. Không dùng làm hóa đơn hay trần chi tiêu.
 
 ## 6. Cập nhật và quay lại
+
+**Từ 0.2.0 sang 0.2.3:** kết thúc hoặc hủy an toàn các Goal mở, duyệt hết ảnh/thủ công đang chờ, kiểm tra agent và tiến trình, sao lưu trọn thư mục state, policy, ảnh và cấu hình. Thử trên daemon riêng trước. Không chạy hai plugin ghi chung state. Lần ghi đầu tiên sao lưu byte gốc vào `state.json.v1.bak` nếu chưa có, kiểm tra trùng khớp rồi ghi `state.json` phiên bản 2. Bản sao không khớp sẽ chặn ghi. Đọc `status` không di chuyển dữ liệu. Lịch sử v1 đã duyệt giữ nguyên; không suy `reported` là đồng ý và không cấp lại quyền v1. Việc v1 dang dở phải dừng/hủy và xác minh lại bằng Goal mới; bản v1 đã đóng nhưng chờ duyệt chỉ dùng tham khảo. Lịch sử mất checkout hoặc khác bản hiện tại có `state: historical`, `decisionState` là kết luận cũ.
+
+Nếu cần quay lại 0.2.0, dừng Flow, giữ riêng toàn bộ dữ liệu v2, đối chiếu mọi file và hành động mới. Chỉ phục hồi **cả cặp** plugin v1 và thư mục sao lưu tương ứng khi đã đối chiếu xong; không chép đè state đang hoạt động. Backup state không hoàn tác code, ảnh chuẩn hay dịch vụ.
 
 Dừng hoặc hoàn thành mục tiêu trước khi thay policy, thay plugin hay gỡ cài đặt. Sao lưu `$PASEO_HOME/paseo-flow/` riêng tư. Sau khi sửa `repos.json` dùng `paseo plugin reload paseo-flow --home "$PASEO_HOME"`. Không tiếp tục mục tiêu theo quyền cũ khi policy đã thay đổi.
 

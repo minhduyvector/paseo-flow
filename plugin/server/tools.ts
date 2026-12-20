@@ -3,7 +3,8 @@ import { z } from 'zod'
 import { delegation, goalInput, key, text, type Task, type Session } from '../shared/model.ts'
 import { evidenceResult, picture } from './evidence.ts'
 import { Host } from './host.ts'
-import { diff, requireThat as ensure } from './repo.ts'
+import { findings } from './decision.ts'
+import { diff, missingRequirements, requireThat as ensure } from './repo.ts'
 
 export function tools(host: Host, seat: Task | Session): AgentToolDefinition[] {
   const flow = host.flow
@@ -52,7 +53,17 @@ export function tools(host: Host, seat: Task | Session): AgentToolDefinition[] {
             writable: r.writable,
             autonomous: !!r.autonomous,
             design: !!r.designReader,
-            checks: r.checks.map((c) => [r.name + '/' + c.name, c.kind, c.requires ?? [], c.report]),
+            rules: r.rules,
+            critical: r.critical,
+            checks: r.checks.map((c) => ({
+              proof: r.name + '/' + c.name,
+              kind: c.kind,
+              requires: c.requires,
+              report: c.report,
+              assertions: c.assertions,
+              approval: !!c.approval,
+              missing: missingRequirements(r, c),
+            })),
           }))
         if (!g) return { repos, role: seat.role, goal: null }
         const v = flow.view(g)
@@ -60,6 +71,21 @@ export function tools(host: Host, seat: Task | Session): AgentToolDefinition[] {
           repos,
           role: seat.role,
           goal: g.request,
+          goalId: g.id,
+          source: g.source,
+          state: v.state,
+          decisionState: v.decisionState,
+          stale: v.stale,
+          unavailable: v.unavailable,
+          rejected: !!g.rejected,
+          decisionCandidate: g.decision,
+          nextAction: v.nextAction,
+          writeRepos: g.writeRepos,
+          continueFrom: g.continueFrom,
+          run: g.run,
+          remainingApproval: g.approvals,
+          feedback: g.feedback,
+          findings: findings(g).map((t) => ({ id: t.id, role: t.role, repo: t.repo, report: t.report })),
           design: g.design,
           closed: !!g.closed,
           autonomous: !!g.autonomous,
@@ -81,25 +107,38 @@ export function tools(host: Host, seat: Task | Session): AgentToolDefinition[] {
               role: t.role,
               write: t.write,
               state: t.state,
+              verdict: t.verdict,
+              staleAssignment: t.staleAssignment,
+              resolves: t.resolves,
               outcome: t.outcome,
               report: t.report,
             })),
           evidence: g.evidence
-            .filter((e) => e.candidate === v.candidate || e.kind === 'design')
+            .filter((e) => e.candidate === (g.closed ? g.decision : v.candidate) || e.kind === 'design')
             .map(evidenceResult),
         }
       },
     ),
     tool(
       'flow_finish',
-      'End assignment: done with proof, changes for findings, blocked for missing access or stale candidate. Do not message parent.',
-      z.strictObject({ status: z.enum(['done', 'changes', 'blocked']), report: text }),
+      'End assignment: done with proof and explicit resolves task IDs for each finding rechecked, changes for findings, blocked for missing access or stale candidate. Do not message parent.',
+      z.strictObject({
+        status: z.enum(['done', 'changes', 'blocked']),
+        report: text,
+        staleAssignment: z.boolean().optional(),
+        resolves: z.array(z.uuid()).max(32).optional(),
+      }),
       async (args, ctx) => {
-        const t = flow.finish(id, args.status, args.report)
+        const t = flow.finish(id, args.status, args.report, args.resolves, args.staleAssignment)
         if (t.state === 'blocked') await host.alert(t, 'Cần kiểm tra điểm chặn trong bảng Flow.')
         await host.notify(ctx.paseo, t)
         const goal = !t.parent && flow.store.read().goals.find((g) => g.root === id)
-        return { state: t.state, reviewLater: goal && goal.reviewLater ? flow.view(goal).gaps : undefined }
+        return {
+          state: t.state,
+          verdict: t.verdict,
+          goalState: goal ? flow.view(goal).state : undefined,
+          reviewLater: goal && goal.reviewLater ? flow.view(goal).gaps : undefined,
+        }
       },
     ),
   ]
@@ -140,16 +179,22 @@ export function tools(host: Host, seat: Task | Session): AgentToolDefinition[] {
     list.push(
       tool(
         'flow_goal',
-        'Open one active goal per root chat. Choose scoped repo keys, risk, whether edits needed and ordered criteria. Set proof to the exact repo/check from flow_status, or human for manual. Use journey for integration. For a Figma task copy the provided frame URL into design, add manual fidelity and automated visual criteria.',
+        'Open one active goal per root chat. For edits across repos specify writeRepos; all others are read/check only. To continue the exact previous work set continueFrom to its goalId and retain criteria. Select assertions from the registered check. Choose scoped repo keys, risk, whether edits needed and ordered criteria. Set proof to the exact repo/check from flow_status, or human for manual. Use journey for integration. For a Figma task copy the provided frame URL into design, add manual fidelity and automated visual criteria.',
         goalInput,
-        async (args) => {
-          const session = flow.store.read().sessions.find((s) => s.id === id)
+        async (args, ctx) => {
+          const data = flow.store.read()
+          const session = data.sessions.find((s) => s.id === id)
           ensure(session, 'No owner session')
-          const g = flow.open(session, args)
+          const turn = data.turns?.findLast((t) => t.agent === id && !t.ended)
+          const source = turn && !turn.anonymous ? await host.source(ctx.paseo, id, turn.id) : undefined
+          const g = flow.open(session, args, source ?? null)
+          if (g.approved) host.watch(g.tasks[0])
           if (!g.approved)
             await host.alert(g.tasks[0], 'Chờ duyệt kế hoạch · Command Center → Open Paseo Flow')
           return {
             id: g.id,
+            willVerify: g.criteria.map((c) => c.outcome),
+            writeRepos: g.writeRepos,
             autonomous: !!g.autonomous,
             approved: g.approved,
             next: g.approved ? 'start' : 'Ask human to approve the plan in Flow, then end turn.',
@@ -182,7 +227,7 @@ export function tools(host: Host, seat: Task | Session): AgentToolDefinition[] {
     list.push(
       tool(
         'flow_check',
-        'Run a preapproved check by name on this checkout for one 1-based criterion. Requires zero exit and configured output marker.',
+        'Run a preapproved check by name on this checkout for one 1-based criterion. The run covers all criteria sharing this proof. Requires zero exit and configured output marker.',
         z.strictObject({ name: key, criterion: z.number().int().positive() }),
         async (a, ctx) => {
           const result = await flow.check(id, a.name, a.criterion, ctx.signal)

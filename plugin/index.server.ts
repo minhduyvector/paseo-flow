@@ -9,6 +9,7 @@ import { Flow } from './server/flow.ts'
 import { Store, loadRepos, requireThat as ensure } from './server/repo.ts'
 import { profiles, profilePrefix } from './server/profiles.ts'
 import { installGuard, providerExtensions, wrap, prompt } from './server/pi.ts'
+import { beginTurn, endTurn } from './server/turns.ts'
 import { tools } from './server/tools.ts'
 import { dispatch } from './server/panel.ts'
 
@@ -21,7 +22,7 @@ export default function contribute(server: PluginServerContext) {
       dir && existsSync(join(dir, 'repos.json')),
       'Configure PASEO_HOME/paseo-flow/repos.json, then reload Flow',
     )
-    return (host ??= new Host(new Flow(loadRepos(dir), new Store(dir)), server.notifications))
+    return (host ??= new Host(new Flow(loadRepos(dir, true), new Store(dir)), server.notifications))
   }
   server.handle(panel, (cmd, { paseo }) => dispatch(runtime(), paseo, cmd))
   server.handle(imageRpc, async (input, { paseo }) => {
@@ -141,39 +142,29 @@ export default function contribute(server: PluginServerContext) {
           : [],
       }
     }),
-    server.addHook('agent.turn.before', async ({ agent }) => {
+    server.addHook('agent.turn.before', async ({ agent, turnId }) => {
       if (!agent.metadata['flow.role']) return
-      const store = runtime().flow.store
-      store.change((d) => {
-        const t = d.goals
-          .find((g) => !g.closed && !g.paused && g.tasks.some((t) => t.id === agent.id))
-          ?.tasks.find((t) => t.id === agent.id)
-        if (t && !['reported', 'revoked', 'blocked'].includes(t.state)) {
-          t.turns++
-          t.updated = Date.now()
-          if (t.state === 'queued') t.state = 'active'
-        }
-      })
+      runtime().flow.store.change((d) => beginTurn(d, agent.id, turnId))
     }),
-    server.addHook('agent.turn.after', async ({ agent, outcome }, { paseo }) => {
+    server.addHook('agent.turn.after', async ({ agent, turnId, outcome }, { paseo }) => {
       if (!agent.metadata['flow.role']) return
       const h = runtime(),
         store = h.flow.store
-      const usage = (
+      const snapshot = (
         await paseo.agents
           .ref(agent.id)
           .refresh()
           .catch(() => null)
-      )?.agent.lastUsage
+      )?.agent
       const alert = store.change((d) => {
-        const g = d.goals.find((g) => !g.closed && g.tasks.some((t) => t.id === agent.id))
-        const t = g?.tasks.find((t) => t.id === agent.id)
-        if (!g || !t || g.paused || t.state === 'revoked') return
-        if (usage) {
-          t.tokens = (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0)
-          t.cost = usage.totalCostUsd
-        }
-        if (t.state === 'reported' || t.state === 'blocked') return
+        const t = endTurn(
+          d,
+          agent.id,
+          turnId,
+          snapshot?.activeTurn && snapshot.activeTurn.turnId !== turnId ? undefined : snapshot?.lastUsage,
+          snapshot?.usageScopeKey,
+        )
+        if (!t) return
         if (outcome.kind !== 'completed') {
           t.state = 'blocked'
           t.failures++

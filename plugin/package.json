@@ -1,4 +1,4 @@
 {
-  "name": "paseo-flow", "version": "0.2.0", "type": "module", "private": true,
+  "name": "paseo-flow", "version": "0.2.3", "type": "module", "private": true,
   "dependencies": { "zod": "4.6.7" }
 }

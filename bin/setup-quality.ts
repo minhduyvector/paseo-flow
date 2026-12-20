@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync, renameSync, copyFileSync, constants } from 'node:fs'
+import { readFileSync, writeFileSync, renameSync, copyFileSync, constants, existsSync } from 'node:fs'
 import { resolve, join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { Store, loadRepos, requireThat as ensure, type Check } from '../plugin/server/repo.ts'
@@ -37,6 +37,10 @@ const profiles: Record<string, Scene> = {
 }
 for (const [i, r] of repos.entries()) {
   if (!['web', 'central', 'backend'].includes(r.name)) continue
+  ensure(
+    existsSync(join(r.path, 'package.json')) && existsSync(join(r.path, 'src')),
+    'Missing project files in ' + r.name,
+  )
   const entry = proposed[i]
   entry.checks ??= []
   const add = (name: string, mode: string, params: string[] = [], requires?: string[]) => {
@@ -53,6 +57,21 @@ for (const [i, r] of repos.entries()) {
       argv: [process.execPath, runner, mode, ...params],
       marker: 'FLOW:quality:OK',
       timeout: integration ? 540 : 180,
+      needs: [
+        runner,
+        'node_modules',
+        ...(mode === 'test'
+          ? ['node_modules/.bin/vitest']
+          : visual
+            ? ['node_modules/.bin/' + (r.name === 'web' ? 'next' : 'vite')]
+            : [
+                mode === 'founder-web'
+                  ? 'e2e/journeys/run.mjs'
+                  : mode === 'access'
+                    ? 'e2e/center-r7-access.mjs'
+                    : 'scripts/verify-founder-profile.sh',
+              ]),
+      ],
     }
     if (visual) c.report = 'visual'
     if (integration) {

@@ -1,4 +1,6 @@
 import { output, report } from './evidence.ts'
+import { completedCheck, findings, gaps, project, settled, testerProof } from './decision.ts'
+import { enforceRules, validatePlan } from './plan.ts'
 import { randomUUID } from 'node:crypto'
 import type {
   Data,
@@ -19,6 +21,7 @@ import {
   hash,
   requireThat as ensure,
   runCheck,
+  missingRequirements,
   type Repo,
   type Check,
 } from './repo.ts'
@@ -29,7 +32,6 @@ export function assignment(d: Data, id: string) {
   const t = g.tasks.find((t) => t.id === id)!
   return { g, t }
 }
-const settled = (t: Task) => t.state === 'reported' || t.state === 'revoked'
 function active(d: Data, id: string) {
   const { g, t } = assignment(d, id)
   ensure(
@@ -43,57 +45,6 @@ function active(d: Data, id: string) {
     )
   ensure(g.approved, 'Awaiting human approval in Flow panel')
   return { g, t }
-}
-// A clean capture may still need a person's judgement. Never turn it into a pass.
-function completedCheck(e: Evidence, defer: boolean) {
-  return e.pass || (defer && e.pending && e.exit === 0 && !!e.report?.visual)
-}
-export function gaps(g: Goal, candidate: string, defer = false) {
-  const missing: string[] = []
-  if (g.paused || !g.approved) missing.push('Đang dừng hoặc chờ duyệt')
-  if (g.tasks.some((t) => t.parent && !settled(t))) missing.push('Còn việc chưa bàn giao')
-  if (g.design && !g.evidence.some((e) => e.kind === 'design' && e.pass)) missing.push('Chưa đọc frame Figma')
-  const proof = g.evidence.filter((e) => e.candidate === candidate)
-  for (const [i, c] of g.criteria.entries()) {
-    if (defer && c.kind === 'manual') continue
-    const latest = proof.findLast((e) => e.criterion === i + 1)
-    if (!latest || !completedCheck(latest, defer) || latest.kind !== c.kind)
-      missing.push(`${i + 1}. ${c.outcome}`)
-  }
-  // A failed required check cannot be hidden by running an unrelated green check.
-  const byCheck = new Map(proof.filter((e) => e.check).map((e) => [e.repo + ':' + e.check, e]))
-  for (const [name, e] of byCheck)
-    if (!completedCheck(e, defer))
-      missing.push(
-        (e.pending ? (g.autonomous ? 'Ảnh chưa xác nhận: ' : 'Chờ duyệt ảnh: ') : 'Kiểm tra chưa đạt: ') +
-          name,
-      )
-  for (const repo of g.repos) {
-    const review = proof.findLast((e) => e.repo === repo && e.kind === 'review')
-    if (!review && g.evidence.some((e) => e.repo === repo && e.kind === 'review' && !e.pass))
-      missing.push('Cần review lại: ' + repo)
-    if (review && !review.pass) missing.push('Reviewer yêu cầu sửa: ' + repo)
-  }
-  if (g.risk === 'critical') {
-    for (const repo of g.repos) {
-      if (!proof.findLast((e) => e.repo === repo && e.kind === 'review')?.pass)
-        missing.push('Cần review: ' + repo)
-      if (
-        !proof.some(
-          (e) =>
-            e.repo === repo &&
-            completedCheck(e, defer) &&
-            e.check &&
-            g.tasks.some(
-              (t) =>
-                t.id === e.by && t.role === 'tester' && t.state === 'reported' && t.candidate === candidate,
-            ),
-        )
-      )
-        missing.push('Cần kiểm thử độc lập: ' + repo)
-    }
-  }
-  return missing
 }
 export class Flow {
   repos: Repo[]
@@ -112,40 +63,54 @@ export class Flow {
     return hash(JSON.stringify(names.map((name) => this.repo(name))))
   }
   guard(g: Goal) {
+    ensure(g.writeRepos, 'Legacy grant: pause and cancel, then open a fresh goal')
     ensure(this.policy(g.repos) === g.policy, 'Policy changed; pause and create a fresh goal')
   }
   candidate(g: Goal) {
-    return fingerprint(g.repos.map((n) => this.repo(n)))
+    return fingerprint(
+      g.repos.map((n) => this.repo(n)),
+      !g.writeRepos,
+    )
   }
-  view(g: Goal): View {
-    const candidate = this.candidate(g)
-    const health = g.tasks
-      .filter((t) => t.notice || (!settled(t) && (t.state === 'blocked' || Date.now() - t.updated > 900000)))
-      .map(
-        (t) =>
-          `${t.role} · ${t.repo}: ${t.notice || t.report || '15 phút không có tín hiệu; đối chiếu trước khi giao lại'}`,
-      )
-    return {
-      ...g,
-      candidate,
-      gaps: gaps(g, candidate),
-      health,
-      stale: !!g.closed && !g.rejected && g.decision !== candidate,
+  view(g: Goal, cache?: Map<string, string>): View {
+    const key = JSON.stringify([g.repos, !!g.writeRepos])
+    let candidate = cache?.get(key)
+    try {
+      candidate ??= this.candidate(g)
+      cache?.set(key, candidate)
+    } catch {
+      return project(g, '', 'Không thể đối chiếu checkout: ' + g.repos.join(', '))
     }
+    return project(g, candidate)
   }
-  open(session: Session, input: GoalInput) {
+  ensureIdle(d: Data, g: Goal) {
+    ensure(
+      !g.repos.some((n) => this.busy.has(n)) &&
+        !d.goals.some((x) => x.run && x.repos.some((n) => g.repos.includes(n))),
+      'Verification running or interrupted; reconcile first',
+    )
+  }
+  unchanged(g: Goal) {
+    for (const name of g.writeRepos ?? [])
+      ensure(
+        g.workspaceState?.[name] === fingerprint([this.repo(name)]),
+        'Checkout changed outside Flow: ' + name,
+      )
+  }
+  open(session: Session, input: GoalInput, source?: Goal['source'] | null) {
     const repos = [...new Set(input.repos)]
     ensure(repos.length === input.repos.length, 'Duplicate repo')
-    ensure(
-      !input.changes || repos.some((n) => this.repo(n).writable.length),
-      'No writable paths approved in repos.json',
-    )
     if (session.role === 'lead')
       ensure(repos.length === 1 && repos[0] === session.repo, 'Lead owns its checkout only')
-    const risk = repos.some((n) => this.repo(n).critical) ? 'critical' : input.risk
+    const { risk, writeRepos, approvals, requiredProofs } = validatePlan(
+      input,
+      repos.map((n) => this.repo(n)),
+      source?.text,
+    )
     const autonomous = repos.every((n) => this.repo(n).autonomous === true)
-    const approval = input.changes || !!input.design
-    let explicitApproval = false
+    const approval = input.changes || !!input.design || !!input.continueFrom
+    const explicitApproval =
+      !!approvals.length || !!input.continueFrom || source === null || (repos.length > 1 && input.changes)
     if (input.design) {
       ensure(
         repos.includes(session.repo) && this.repo(session.repo).designReader,
@@ -167,29 +132,15 @@ export class Flow {
           'Figma edits require an approved visual check in the UI repo',
         )
     }
-    for (const c of input.criteria) {
-      if (c.kind === 'manual') ensure(c.proof === 'human', 'Manual proof must be human')
-      else {
-        const check = repos.flatMap((n) =>
-          this.repo(n).checks.filter((x) => c.proof === n + '/' + x.name && x.kind === c.kind),
-        )[0]
-        ensure(check, 'Choose an approved repo/check for ' + c.outcome)
-        ensure(
-          check.requires?.every((name) => repos.includes(name)) ?? true,
-          'Include dependent repos in goal: ' + check.requires?.join(', '),
-        )
-        explicitApproval ||= !!check.approval
-      }
-    }
-    if (risk === 'critical')
-      for (const name of repos)
-        ensure(
-          input.criteria.some((c) => c.proof.startsWith(name + '/')),
-          'Critical work requires a check per repo',
-        )
     const now = Date.now()
     const g: Goal = {
       ...input,
+      writeRepos,
+      source: source ?? undefined,
+      approvals,
+      controlledChecks: approvals,
+      requiredProofs,
+      edits: [],
       repos,
       risk,
       policy: this.policy(repos),
@@ -205,12 +156,12 @@ export class Flow {
         {
           ...session,
           outcome: input.request,
-          write: session.role === 'lead' && input.changes,
+          write: session.role === 'lead' && writeRepos.includes(session.repo),
           state: 'active',
           started: now,
           updated: now,
           turns: 0,
-          tokens: 0,
+          tokens: null,
           failures: 0,
         },
       ],
@@ -223,6 +174,14 @@ export class Flow {
         'Session already owns a goal',
       )
       if (autonomous && approval && !explicitApproval) this.approve(d, g)
+      const turn = d.turns?.findLast((t) => t.agent === session.id && !t.ended)
+      if (source)
+        ensure(turn?.id === source.turnId, 'The source turn changed; inspect the latest user request')
+      if (turn) {
+        ensure(!turn.goal, 'Open one goal per turn')
+        turn.goal = g.id
+        g.tasks[0].turns = 1
+      }
       d.goals.unshift(g)
       return g
     })
@@ -237,8 +196,45 @@ export class Flow {
       'Another goal owns this checkout',
     )
     ensure(!g.approved && !g.closed && !g.paused, 'Not awaiting approval')
-    for (const name of g.repos) ensure(!this.busy.has(name), 'Verification still running')
+    this.ensureIdle(d, g)
+    g.workspaceState = Object.fromEntries(g.writeRepos!.map((name) => [name, fingerprint([this.repo(name)])]))
     g.protectedFiles = Object.fromEntries(g.repos.map((n) => [n, changes(this.repo(n))]))
+    if (g.continueFrom) {
+      const prior = d.goals.find((p) => p.id === g.continueFrom)
+      ensure(
+        prior?.closed &&
+          !prior.rejected &&
+          !prior.run &&
+          prior.root === g.root &&
+          prior.policy === g.policy &&
+          prior.decision === this.candidate(g) &&
+          prior.edits &&
+          prior.writeRepos &&
+          g.writeRepos!.every((n) => prior.writeRepos!.includes(n)) &&
+          (prior.risk !== 'critical' || g.risk === 'critical') &&
+          !d.goals.some((p) => p.id !== g.id && p.continueFrom === prior.id && p.approved && !p.rejected),
+        'Cannot continue an unrelated, changed or superseded delivery',
+      )
+      this.unchanged(prior)
+      ensure(
+        prior.design === g.design &&
+          prior.criteria.every((c) =>
+            g.criteria.some(
+              (x) =>
+                x.proof === c.proof &&
+                x.kind === c.kind &&
+                x.outcome === c.outcome &&
+                c.assertions?.every((id) => x.assertions?.includes(id)) !== false,
+            ),
+          ),
+        'Keep prior acceptance criteria and design when continuing',
+      )
+      for (const name of g.writeRepos!) {
+        const owned = new Set(prior.edits.filter((e) => e.repo === name).map((e) => e.path))
+        g.protectedFiles[name] = g.protectedFiles[name].filter((path) => !owned.has(path))
+      }
+      g.edits = prior.edits.filter((e) => g.writeRepos!.includes(e.repo))
+    }
     g.approved = true
   }
   validateDelegation(d: Data, id: string, job: Delegation) {
@@ -268,8 +264,14 @@ export class Flow {
         g.changes &&
           (t.role === 'supervisor' || t.write) &&
           ['engineer', 'lead'].includes(job.role) &&
+          g.writeRepos?.includes(job.repo) &&
           this.repo(job.repo).writable.length,
         'No write grant',
+      )
+    if (job.role === 'tester' || job.role === 'reviewer')
+      ensure(
+        !g.tasks.some((x) => x.role === 'engineer' && x.write && !settled(x)),
+        'Wait for the writer to hand back the integrated version',
       )
     const previous = g.tasks.filter((x) => x.parent === id && x.role === job.role && x.repo === job.repo)
     ensure(!previous.some((x) => !settled(x)), 'Already delegated; inspect existing agent')
@@ -288,7 +290,7 @@ export class Flow {
       updated: now,
       state: 'creating',
       turns: 0,
-      tokens: 0,
+      tokens: null,
       failures: 0,
     }
     if (['reviewer', 'tester'].includes(child.role)) child.candidate = this.candidate(g)
@@ -316,7 +318,14 @@ export class Flow {
         ),
         'Another goal owns this checkout',
       )
-      editFile(this.repo(t.repo), path, before, after, g.protectedFiles[t.repo])
+      this.ensureIdle(d, g)
+      ensure(g.writeRepos?.includes(t.repo), 'Read/check only repo')
+      this.unchanged(g)
+      const r = this.repo(t.repo)
+      enforceRules(g, r, g.source?.text, path)
+      const edit = editFile(r, path, before, after, g.protectedFiles[t.repo])
+      g.edits!.push({ ...edit, repo: t.repo, by: id })
+      g.workspaceState![t.repo] = fingerprint([r])
       t.updated = Date.now()
     })
   }
@@ -324,7 +333,7 @@ export class Flow {
     const { g, t } = active(this.store.read(), id)
     this.guard(g)
     const cached = g.evidence.find((e) => e.kind === 'design' && e.pass)
-    if (cached) return { receipt: cached }
+    if (cached && !g.interrupted?.includes(cached.repo + '/figma')) return { receipt: cached }
     const r = this.repo(t.repo)
     ensure(g.design && r.designReader, 'No approved Figma link or reader')
     const c: Check = {
@@ -350,27 +359,70 @@ export class Flow {
       g.criteria[n - 1]?.kind === c.kind && g.criteria[n - 1].proof === r.name + '/' + name,
       'Wrong proof kind for this criterion',
     )
+    const candidate = this.candidate(g)
+    const reusable = !g.interrupted?.includes(r.name + '/' + name)
+      ? g.evidence.findLast((e) => e.repo === r.name && e.check === name && e.candidate === candidate)
+      : undefined
+    if (
+      reusable?.by === id &&
+      reusable.criteria?.includes(n) &&
+      reusable.criterion !== n &&
+      (reusable.pass || reusable.pending)
+    )
+      return { receipt: reusable, tail: '' }
     return this.run(id, c, n, signal)
   }
   private async run(id: string, c: Check, n: number, signal: AbortSignal) {
     const { g, t } = active(this.store.read(), id),
       r = this.repo(t.repo),
       name = c.name
-    ensure(!g.repos.some((k) => this.busy.has(k)), 'Overlapping verification')
+    const missing = missingRequirements(r, c)
     const candidate = this.candidate(g)
     if (t.role === 'tester') ensure(t.candidate === candidate, 'Stale assignment; request fresh tester')
     const attempts = g.evidence.filter(
       (e) =>
         e.by === id &&
         e.candidate === candidate &&
-        (n === 0 ? e.kind === 'design' : e.check === name && e.criterion === n),
+        (n === 0 ? e.kind === 'design' : e.check === name && e.repo === t.repo),
     )
     ensure(attempts.length < 3, 'Same check tried three times on this candidate')
+    const proof = r.name + '/' + name
+    const criteria = n === 0 ? [0] : g.criteria.flatMap((x, i) => (x.proof === proof ? [i + 1] : []))
+    if (missing.length) {
+      const reason = 'Environment not ready: ' + missing.join(', ')
+      this.store.change((d) => {
+        this.ensureIdle(d, g)
+        const { g: current, t: owner } = active(d, id)
+        current.interrupted = [...new Set([...(current.interrupted ?? []), proof])]
+        owner.notice = reason
+      })
+      throw new Error(reason)
+    }
+    const runId = randomUUID()
+    this.store.change((d) => {
+      this.ensureIdle(d, g)
+      const current = active(d, id).g
+      if (c.approval) {
+        ensure(
+          (!current.approvalVersions?.[proof] || current.approvalVersions[proof] === candidate) &&
+            current.approvals?.includes(proof),
+          'One-run approval required: ' + proof,
+        )
+        current.approvals = current.approvals!.filter((x) => x !== proof)
+      }
+      current.interrupted = [...new Set([...(current.interrupted ?? []), proof])]
+      current.run = { id: runId, by: id, proof, started: Date.now() }
+    })
     const controller = new AbortController()
     g.repos.forEach((k) => this.busy.set(k, { goal: g.id, controller }))
     try {
       const artifacts = c.report ? output(this.store) : undefined
-      const env: Record<string, string> = { FLOW_CANDIDATE: candidate, FLOW_REPO: r.name, FLOW_CHECK: c.name }
+      const env: Record<string, string> = {
+        FLOW_RUN_ID: runId,
+        FLOW_CANDIDATE: candidate,
+        FLOW_REPO: r.name,
+        FLOW_CHECK: c.name,
+      }
       if (artifacts) env.FLOW_OUTPUT = artifacts.dir
       if (n === 0) env.FLOW_DESIGN = g.design!
       for (const repo of c.requires ?? []) env['FLOW_DEP_' + repo.toUpperCase()] = this.repo(repo).path
@@ -378,10 +430,36 @@ export class Flow {
       const { tail, ...result } = await runCheck(r, c, combined, env)
       combined.throwIfAborted()
       let bundle: Report | undefined
+      let failure: Evidence['failure'] = result.pass
+        ? undefined
+        : result.exit === null || result.exit === 75
+          ? 'environment'
+          : 'unverified'
       if (artifacts) {
         try {
           bundle = report(artifacts.root, artifacts.id)
           ensure((c.report === 'visual') === !!bundle.visual, 'Unexpected report kind')
+          ensure(!bundle.observations || c.assertions, 'Unexpected observations from unregistered runner')
+          if (c.assertions) {
+            ensure(
+              bundle.runId === runId &&
+                bundle.candidate === candidate &&
+                bundle.observations &&
+                new Set(bundle.observations.map((o) => o.id)).size === bundle.observations.length &&
+                bundle.observations.every((o) => c.assertions!.includes(o.id)),
+              'Mismatched observation report',
+            )
+            if (bundle.observations.some((o) => o.status === 'fail')) failure = 'product'
+            else if (
+              criteria.some((i) =>
+                g.criteria[i - 1].assertions!.some(
+                  (id) => !bundle?.observations?.some((o) => o.id === id && o.status === 'pass'),
+                ),
+              )
+            )
+              failure = 'unverified'
+            if (failure) result.pass = false
+          }
           if (c.report === 'design')
             ensure(
               bundle.pictures.some((x) => x.type === 'design'),
@@ -390,17 +468,22 @@ export class Flow {
         } catch {
           result.pass = false
           bundle = undefined
+          failure ??= 'unverified'
         }
       }
-      const pending = result.pass && !!bundle?.visual && !bundle.visual.match
+      // Explicit visual feedback cannot be cleared by an automatic baseline match.
+      const rejected = g.evidence.some((e) => e.repo === r.name && e.check === name && e.feedback)
+      const pending = result.pass && !!bundle?.visual && (!bundle.visual.match || rejected)
       const receipt = this.store.change((d) => {
         const { g: current, t: owner } = active(d, id)
         ensure(
-          g.id === current.id && candidate === this.candidate(current),
+          current.run?.id === runId && g.id === current.id && candidate === this.candidate(current),
           'Code changed during check; no usable result',
         )
         const e: Evidence = {
           ...result,
+          criteria,
+          failure,
           pass: result.pass && !pending,
           report: bundle,
           pending,
@@ -414,15 +497,46 @@ export class Flow {
           result: `${name}: ${pending ? (g.autonomous ? 'Ảnh để xem sau' : 'Chờ duyệt ảnh') : result.pass ? 'PASS' : 'FAIL / thiếu bằng chứng'} (exit ${result.exit})${bundle ? ' · ' + bundle.summary : ''}`,
         }
         current.evidence.push(e)
+        if (
+          current.feedback &&
+          !current.evidence.some(
+            (old, index) =>
+              old.feedback &&
+              !current.evidence
+                .slice(index + 1)
+                .some(
+                  (newer) =>
+                    newer.repo === old.repo &&
+                    newer.check === old.check &&
+                    newer.candidate === candidate &&
+                    (newer.pass || newer.pending),
+                ),
+          )
+        )
+          delete current.feedback
+        current.interrupted = current.interrupted?.filter((x) => x !== proof)
+        delete current.run
+        if (owner.notice?.startsWith('Environment not ready:')) delete owner.notice
         owner.updated = e.at
         return e
       })
       return { receipt, tail }
     } finally {
       g.repos.forEach((k) => this.busy.delete(k))
+      if (this.store.read().goals.some((x) => x.run?.id === runId))
+        this.store.change((d) => {
+          const current = d.goals.find((x) => x.run?.id === runId)
+          if (current) delete current.run
+        })
     }
   }
-  finish(id: string, status: 'done' | 'blocked' | 'changes', report: string) {
+  finish(
+    id: string,
+    status: 'done' | 'blocked' | 'changes',
+    report: string,
+    resolves: string[] = [],
+    stale = false,
+  ) {
     return this.store.change((d) => {
       const { g, t } = active(d, id)
       this.guard(g)
@@ -438,14 +552,39 @@ export class Flow {
         !t.candidate || t.candidate === candidate || status === 'blocked',
         'Candidate changed; report blocked',
       )
-      if (t.role === 'tester' && status === 'done')
+      if (t.role === 'tester' && status === 'done') {
+        const independent =
+          g.risk === 'critical' ||
+          g.tasks.some((x) => x.role === 'tester' && x.repo === t.repo && x.verdict === 'changes')
         ensure(
-          g.evidence.some(
-            (e) => e.by === id && e.check && completedCheck(e, !!g.autonomous) && e.candidate === candidate,
-          ),
-          'Tester must run a passing check',
+          independent
+            ? testerProof(g, t, candidate, !!g.autonomous)
+            : g.evidence.some(
+                (e) =>
+                  e.by === id && e.check && completedCheck(e, !!g.autonomous) && e.candidate === candidate,
+              ),
+          'Tester must directly verify every required behavior on this version',
         )
+      }
+      const open = findings(g)
+      ensure(
+        resolves.every(
+          (key) =>
+            status === 'done' &&
+            open.some((x) => x.id === key && x.repo === t.repo && x.role === t.role && x.id !== id),
+        ),
+        'Only the same independent role can resolve an open finding',
+      )
+      if (t.role === 'tester' && resolves.length) {
+        const last = g.tasks.filter((x) => resolves.includes(x.id))
+        ensure(
+          last.every((x) => g.tasks.indexOf(x) < g.tasks.indexOf(t)),
+          'Assign a fresh tester after the objection',
+        )
+      }
       if (!t.parent && status === 'done') {
+        this.ensureIdle(d, g)
+        this.unchanged(g)
         const missing = gaps(g, candidate, !!g.autonomous)
         ensure(!missing.length, missing.join('; '))
         g.reviewLater = !!g.autonomous && gaps(g, candidate).length > 0
@@ -463,6 +602,10 @@ export class Flow {
           pass: status === 'done',
           result: report,
         })
+      t.sequence = 1 + Math.max(0, ...g.tasks.map((x) => x.sequence ?? 0))
+      t.verdict = status
+      t.resolves = resolves
+      t.staleAssignment = stale && status === 'blocked' && !!t.candidate && t.candidate !== candidate
       t.report = report
       t.updated = Date.now()
       t.state = status === 'blocked' || (!t.parent && status !== 'done') ? 'blocked' : 'reported'
